@@ -19,6 +19,7 @@ import looper
 import loopset
 import make_set
 import protocol
+import reverb
 import takes
 from engine import FADE_IN, FADE_OUT, GRACE, Engine
 
@@ -234,6 +235,60 @@ class Banks(unittest.TestCase):
         self.assertEqual(round(e.master, 2), .9)
 
 
+class Reverb(unittest.TestCase):
+    def test_matches_plain_convolution_whatever_the_block_sizes(self):
+        x = np.random.default_rng(2).standard_normal((6000, 2)).astype(np.float32)
+        r = reverb.Reverb()
+        out = np.concatenate([r.process(x[a:b]) for a, b in ((0, 100), (100, 1700), (1700, 1701), (1701, 6000))])
+        ir = reverb.impulse_response()
+        n = len(x) - reverb.PART
+        for side in (0, 1):
+            expected = np.convolve(x[:n, side], ir[:n, side])[:n]
+            np.testing.assert_allclose(out[reverb.PART:, side], expected, atol=1e-3)
+        self.assertEqual(np.abs(out[:reverb.PART]).max(), 0)
+
+    def test_tail_dies_away_and_then_it_rests(self):
+        r = reverb.Reverb()
+        r.process(np.ones((reverb.PART, 2), dtype=np.float32))
+        silence = np.zeros((reverb.PART, 2), dtype=np.float32)
+        self.assertGreater(np.abs(r.process(silence)).max(), 0)
+        for _ in range(len(r.ir) + 1):
+            out = r.process(silence)
+        self.assertEqual((np.abs(out).max(), r.quiet > len(r.ir)), (0, True))
+
+    def test_only_a_row_with_a_send_rings_on_after_it_stops(self):
+        for knob, rings in ((1, True), (3, False)):     # pad 0 is in the row of knob index 1
+            e = Engine(make())
+            e.turn(knob, 20, send=True)
+            e.press(0)
+            e.render(BAR // 2)
+            e.stop()
+            e.render(FADE_OUT + reverb.PART)
+            self.assertEqual(bool(np.abs(e.render(4800)).max() > 0), rings)
+
+    def test_master_silences_the_tail_too(self):
+        e = Engine(make())
+        e.turn(1, 20, send=True)
+        e.press(0)
+        e.render(BAR // 2)
+        e.turn(6, -100)
+        e.render(512)
+        self.assertEqual(int(np.abs(e.render(512)).max()), 0)
+
+    def test_shift_turns_the_row_knobs_into_sends_of_the_bank_shown(self):
+        e = Engine(make())
+        e.next_bank()
+        e.set_shift(True)
+        e.turn(3, 4)
+        e.turn(6, -2)                       # the master is the master either way
+        e.turn(5, -2, send=False)           # the page's volume buttons ignore SHIFT
+        e.set_shift(False)
+        e.turn(3, -2)
+        self.assertEqual([round(v, 2) for v in e.row_send], [0, 0, 0, 0, 0, .2, 0, 0])
+        self.assertEqual([round(v, 2) for v in e.row_volume], [1, 1, 1, 1, 1, .9, .9, 1])
+        self.assertEqual(round(e.master, 2), .9)
+
+
 class Protocol(unittest.TestCase):
     def test_state_round_trip_is_17_bytes(self):
         e = Engine(make())
@@ -344,6 +399,7 @@ class Link(unittest.TestCase):
     def test_session_passes_presses_in_and_state_out(self):
         player, pad = looper.Player(make(), {}), FakePad()
         asyncio.run(link.session(pad, player))
+        self.assertEqual(player.commands.get_nowait(), ("set_shift", False))
         self.assertEqual(player.commands.get_nowait(), ("tap", 0))
         self.assertEqual(pad.written, [(protocol.STATE_UUID, player.snapshot)])
 
@@ -352,6 +408,8 @@ class Link(unittest.TestCase):
         self.assertIsNone(link.command(bytes([protocol.BUTTON, 6, 0])))
         self.assertEqual(link.command(bytes([protocol.KNOB, 2, 254])), ("turn", 2, -2))
         self.assertEqual(link.command(bytes([protocol.BUTTON, 1, 1])), ("next_bank",))
+        self.assertEqual(link.command(bytes([protocol.BUTTON, 8, 1])), ("set_shift", True))
+        self.assertEqual(link.command(bytes([protocol.BUTTON, 8, 0])), ("set_shift", False))
 
     def test_only_a_pad_the_system_still_holds_is_disconnected(self):
         calls = []

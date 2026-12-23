@@ -18,7 +18,9 @@ COLOURS = ["none", "red", "yellow", "green", "blue", "purple", "cyan", "orange",
 PRESS, BUTTON, KNOB = 1, 2, 3
 PAD_BANK_BUTTON = 1
 STOP_BUTTON = 6
+SHIFT_BUTTON = 8
 ROW_KNOBS = (1, 3, 5, 7)  # knobs 2, 4, 6, 8: volume of rows bottom to top, in the bank shown
+                          # (with SHIFT held: their reverb sends)
 MASTER_KNOB = 6           # knob 7
 
 

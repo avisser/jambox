@@ -21,6 +21,8 @@ def command(data):
         return ("next_bank",)
     if event.type == protocol.BUTTON and event.index == protocol.STOP_BUTTON and event.value:
         return ("stop",)
+    if event.type == protocol.BUTTON and event.index == protocol.SHIFT_BUTTON:
+        return "set_shift", bool(event.value)
     if event.type == protocol.KNOB:
         return "turn", event.index, event.value
     return None
@@ -33,6 +35,7 @@ async def session(client, player):
         if c:
             player.commands.put(c)
 
+    player.commands.put(("set_shift", False))  # its release is lost if the link dropped
     await client.start_notify(protocol.EVENTS_UUID, on_event)
     player.pad = "connected"
     sent = None

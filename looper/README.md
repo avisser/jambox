@@ -3,7 +3,8 @@
 16 pads in two banks, 32 loops, on an M-Vave SMC-PAD connected over Bluetooth LE. Pads start
 and stop loops on the bar, PAD BANK switches bank (both keep playing) and STOP silences
 everything. Knobs 2, 4, 6 and 8 set drums, bass, chords and melody (bottom row to top) in
-the bank shown; knob 7 is the master.
+the bank shown; knob 7 is the master. Hold SHIFT while turning a row's knob to set how much
+of that row goes to the reverb (all off at start). The tail rings on after a loop stops.
 
 Working with a placeholder set. Not yet: real loops, tempo changes, or a place in the
 `jambox` releases (the Pi runs a hand-installed copy).
@@ -52,4 +53,4 @@ Esc to stop. `--silent` runs without a sound card. `render.py demo-set demo.wav`
 scripted performance to a file.
 
 `set.toml`, the pad messages and the behaviour are in `loopset.py`, `protocol.py` and `engine.py`;
-recording is in `takes.py` and `web/record.js`.
+the reverb is in `reverb.py`, recording in `takes.py` and `web/record.js`.

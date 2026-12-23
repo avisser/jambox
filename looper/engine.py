@@ -10,6 +10,7 @@ import numpy as np
 
 import protocol
 from loopset import RATE
+from reverb import Reverb
 
 GRACE = RATE * 80 // 1000      # a press this soon after a bar line counts as on it
 FADE_IN = RATE // 1000         # 1 ms, so a downbeat keeps its attack
@@ -75,11 +76,16 @@ class Engine:
         self.voices = []
         self.bank = 0           # which 16 the pad and page show; both banks keep playing
         self.row_volume = [1.0] * (4 * protocol.BANKS)
+        self.row_send = [0.0] * (4 * protocol.BANKS)   # how much of each row goes to the reverb
         self.master = 1.0
+        self.shift = False      # SHIFT held on the pad: row knobs set the send
+        self.reverb = Reverb()
         self._next_set = None
         self.take = None
         self.epoch = 0          # goes up whenever the clock jumps
         self._gains = self._row_gains()
+        self._sends = self._send_gains()
+        self._wet_gain = self.master
 
     # ---- what the player does ----
     def tap(self, index):
@@ -116,14 +122,19 @@ class Engine:
         for pad in list(self.on):
             self._flip(pad)
 
-    def turn(self, knob, steps):
-        """Row volumes (of the bank shown) and the master, all 0..1. See protocol."""
+    def set_shift(self, held):
+        self.shift = held
+
+    def turn(self, knob, steps, send=None):
+        """Row volumes, or with `send` their reverb sends (of the bank shown), and the
+        master, all 0..1. `send` defaults to whether SHIFT is held. See protocol."""
         def moved(v):
             return min(1.0, max(0.0, v + steps * 0.05))
 
         if knob in protocol.ROW_KNOBS:
             row = self.bank * 4 + protocol.ROW_KNOBS.index(knob)
-            self.row_volume[row] = moved(self.row_volume[row])
+            values = self.row_send if (self.shift if send is None else send) else self.row_volume
+            values[row] = moved(values[row])
         elif knob == protocol.MASTER_KNOB:
             self.master = moved(self.master)
 
@@ -184,17 +195,21 @@ class Engine:
     def render(self, frames):
         """The next `frames` of audio as int16 (frames, 2)."""
         mix = np.zeros((frames, 2), dtype=np.float32)
+        send = np.zeros((frames, 2), dtype=np.float32)
         done = 0
         while done < frames:
             bar = self.set.bar_frames
             to_line = bar - self.clock % bar
             n = min(frames - done, to_line)
-            self._mix(mix[done:done + n])
+            self._mix(mix[done:done + n], send[done:done + n])
             self._metronome(mix[done:done + n])
             self.clock += n
             done += n
             if n == to_line:
                 self._bar_line()
+        # The master comes after the reverb, so it turns the tail down too.
+        mix += self.reverb.process(send) * self._ramp(self._wet_gain, self.master, frames)
+        self._wet_gain = self.master
         mix *= MASTER / 32768
         over = np.abs(mix) > KNEE                # soft limit instead of clipping
         if over.any():
@@ -230,16 +245,23 @@ class Engine:
     def _row_gains(self):
         return [v * self.master for v in self.row_volume]
 
-    def _mix(self, out):
+    def _send_gains(self):
+        return [v * s for v, s in zip(self.row_volume, self.row_send)]
+
+    def _ramp(self, old, new, n):
+        """Spreads a knob change across the block so it doesn't click."""
+        return new if old == new else np.linspace(old, new, n, dtype=np.float32)[:, None]
+
+    def _mix(self, out, send):
         n = len(out)
-        gains = self._row_gains()
+        gains, sends = self._row_gains(), self._send_gains()
         for v in self.voices:
             row = v.pad // 4
-            old, new = self._gains[row], gains[row]
-            # ramp knob changes across the block so they don't click
-            knob = new if old == new else np.linspace(old, new, n, dtype=np.float32)[:, None]
-            out += v.read(n) * v.envelope(n) * knob * v.loop.gain
-        self._gains = gains
+            audio = v.read(n) * v.envelope(n) * v.loop.gain
+            out += audio * self._ramp(self._gains[row], gains[row], n)
+            if self._sends[row] or sends[row]:
+                send += audio * self._ramp(self._sends[row], sends[row], n)
+        self._gains, self._sends = gains, sends
         self.voices = [v for v in self.voices if v.level > 0 or v.target > 0]
 
     def _flip(self, pad):

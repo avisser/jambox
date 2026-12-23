@@ -79,7 +79,8 @@ class Player:
                 "bar": e.clock // e.set.bar_frames,
                 "pads": [{"colour": protocol.COLOURS[c], "state": s, "name": self.names.get(first + i, "")}
                          for i, (c, s) in enumerate(pads)],
-                "rows": e.row_volume[first // 4:first // 4 + 4], "master": e.master, "bank": e.bank}
+                "rows": e.row_volume[first // 4:first // 4 + 4],
+                "sends": e.row_send[first // 4:first // 4 + 4], "master": e.master, "bank": e.bank}
 
     def clock(self):
         """What is coming out of the speaker now, for the phone to time a take against."""
@@ -184,7 +185,8 @@ def parse_command(path, body):
     if path == "/api/stop":
         return ("stop",)
     if path == "/api/turn":
-        return "turn", int(body["knob"]), int(body["steps"])
+        # The page says which it means, whatever SHIFT on the pad is doing.
+        return "turn", int(body["knob"]), int(body["steps"]), bool(body.get("send"))
     if path == "/api/arm":
         pad, bars = check_pad(body["pad"]), check_bars(body["bars"])
         return "arm", check_id(body["id"]), pad, bars, bool(body.get("click"))

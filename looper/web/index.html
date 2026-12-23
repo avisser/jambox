@@ -28,6 +28,8 @@
   .vol span { width:64px; color:#8b95a3; } .vol b { flex:1; height:8px; background:#0c0f12; border-radius:4px; overflow:hidden; }
   .vol b i { display:block; height:100%; background:#ffb347; }
   .vol button { width:40px; height:34px; font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; }
+  .vol.send { margin-top:2px; } .vol.send span { padding-left:12px; width:52px; font-size:12px; }
+  .vol.send b { height:4px; } .vol.send b i { background:#5aa2ff; } .vol.send button { height:28px; }
   #rec { margin-top:16px; border-top:1px solid #2a313b; padding-top:6px; }
   .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; font-size:14px; }
   select, .row button { font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; padding:8px; }
@@ -90,14 +92,21 @@ addEventListener("keydown", e => {
 $("bank").onclick = () => post("/api/bank");
 $("stop").onclick = () => post("/api/stop");
 
-const vols = [["drums", 1], ["bass", 3], ["chords", 5], ["melody", 7], ["master", 6]].map(([label, knob]) => {
-  const d = document.createElement("div"); d.className = "vol";
+// A − bar + line; returns the bar.
+function knobLine(label, knob, send) {
+  const d = document.createElement("div"); d.className = send ? "vol send" : "vol";
   d.innerHTML = `<span>${label}</span><button>−</button><b><i></i></b><button>+</button>`;
   const [down, up] = d.querySelectorAll("button");
-  down.onclick = () => post("/api/turn", {knob, steps:-2});
-  up.onclick = () => post("/api/turn", {knob, steps:2});
+  down.onclick = () => post("/api/turn", {knob, steps:-2, send});
+  up.onclick = () => post("/api/turn", {knob, steps:2, send});
   $("vols").append(d); return d.querySelector("i");
+}
+const vols = [], sends = [];
+[["drums", 1], ["bass", 3], ["chords", 5], ["melody", 7]].forEach(([label, knob]) => {
+  vols.push(knobLine(label, knob, false));
+  sends.push(knobLine("reverb", knob, true));
 });
+vols.push(knobLine("master", 6, false));
 
 function render(s) {
   bank = s.bank;
@@ -113,6 +122,7 @@ function render(s) {
   if ($("beats").children.length !== s.beats) $("beats").innerHTML = "<i></i>".repeat(s.beats);
   [...$("beats").children].forEach((d, i) => d.className = i === s.beat ? "on" : "");
   [...s.rows, s.master].forEach((v, i) => vols[i].style.width = v * 100 + "%");
+  s.sends.forEach((v, i) => sends[i].style.width = v * 100 + "%");
   $("debug").textContent = [`output: ${s.output}`, `pad: ${s.pad}`, `level ${Math.round(s.peak * 100)}% · render load ${Math.round(s.load * 100)}% · underruns ${s.underruns}`,
     ...s.warnings].join("\n");
 }
