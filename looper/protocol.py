@@ -6,7 +6,9 @@ EVENTS_UUID = "7a0c0002-5b1e-4c7a-9d0e-6c6f6f706572"  # pad -> Pi, notify, 3 byt
 STATE_UUID = "7a0c0003-5b1e-4c7a-9d0e-6c6f6f706572"   # Pi -> pad, write, 17 bytes
 
 VERSION = 1
-PADS = 16
+PADS = 16             # on the hardware; the state message shows one bank of them
+BANKS = 2
+LOOPS = PADS * BANKS  # loop 16 is pad 0 of the second bank
 
 EMPTY, OFF, QUEUED_ON, PLAYING, QUEUED_OFF = range(5)
 
@@ -14,7 +16,10 @@ EMPTY, OFF, QUEUED_ON, PLAYING, QUEUED_OFF = range(5)
 COLOURS = ["none", "red", "yellow", "green", "blue", "purple", "cyan", "orange", "pink", "white"]
 
 PRESS, BUTTON, KNOB = 1, 2, 3
+PAD_BANK_BUTTON = 1
 STOP_BUTTON = 6
+ROW_KNOBS = (1, 3, 5, 7)  # knobs 2, 4, 6, 8: volume of rows bottom to top, in the bank shown
+MASTER_KNOB = 6           # knob 7
 
 
 class Event(NamedTuple):

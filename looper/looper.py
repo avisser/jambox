@@ -74,11 +74,12 @@ class Player:
     def _view(self):
         e = self.engine
         beat, pads = protocol.decode_state(e.snapshot())
+        first = e.bank * protocol.PADS
         return {"beat": beat, "beats": e.set.beats_per_bar, "bpm": e.set.bpm,
                 "bar": e.clock // e.set.bar_frames,
-                "pads": [{"colour": protocol.COLOURS[c], "state": s, "name": self.names.get(i, "")}
+                "pads": [{"colour": protocol.COLOURS[c], "state": s, "name": self.names.get(first + i, "")}
                          for i, (c, s) in enumerate(pads)],
-                "rows": e.row_volume[:], "master": e.master}
+                "rows": e.row_volume[first // 4:first // 4 + 4], "master": e.master, "bank": e.bank}
 
     def clock(self):
         """What is coming out of the speaker now, for the phone to time a take against."""
@@ -156,7 +157,7 @@ def play(player):
 
 def check_pad(value):
     pad = int(value)
-    if not 0 <= pad < protocol.PADS:
+    if not 0 <= pad < protocol.LOOPS:
         raise ValueError("no such pad")
     return pad
 
@@ -178,6 +179,8 @@ def parse_command(path, body):
     """(engine method, args...) for a POST, or None. Raises on bad values."""
     if path == "/api/press":
         return "press", check_pad(body["pad"])
+    if path == "/api/bank":
+        return ("next_bank",)
     if path == "/api/stop":
         return ("stop",)
     if path == "/api/turn":

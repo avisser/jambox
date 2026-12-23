@@ -40,6 +40,7 @@
 <main>
   <h1><span id="title">looper</span><span class="beats" id="beats"></span></h1>
   <div class="grid" id="grid"></div>
+  <button class="wide" id="bank">Bank A</button>
   <button class="wide" id="stop">Stop all</button>
   <section id="rec">
     <div class="row">
@@ -68,7 +69,8 @@ const COLOURS = {none:"#2a313b", red:"#ff5c5c", yellow:"#ffd84a", green:"#4cd07d
 const STATES = ["empty", "off", "queued-on", "playing", "queued-off"];
 const KEYS = "zxcvasdfqwer1234";   // pad 0 = bottom left, like the hardware
 const post = (path, body) => fetch(path, {method:"POST", headers:{"X-Jambox":"1"}, body:JSON.stringify(body || {})});
-const press = pad => post("/api/press", {pad});
+let bank = 0;                      // the looper's, shared with the hardware
+const press = pad => post("/api/press", {pad: bank * 16 + pad});
 
 // Drawn top row first, so pad 0 ends up bottom left.
 const pads = [];
@@ -85,23 +87,26 @@ addEventListener("keydown", e => {
   if (i >= 0) press(i);
   if (e.key === "Escape") post("/api/stop");
 });
+$("bank").onclick = () => post("/api/bank");
 $("stop").onclick = () => post("/api/stop");
 
-const vols = ["row 1", "row 2", "row 3", "row 4", "master"].map((label, n) => {
+const vols = [["drums", 1], ["bass", 3], ["chords", 5], ["melody", 7], ["master", 6]].map(([label, knob]) => {
   const d = document.createElement("div"); d.className = "vol";
   d.innerHTML = `<span>${label}</span><button>−</button><b><i></i></b><button>+</button>`;
-  const [down, up] = d.querySelectorAll("button"), knob = n === 4 ? 7 : n;
+  const [down, up] = d.querySelectorAll("button");
   down.onclick = () => post("/api/turn", {knob, steps:-2});
   up.onclick = () => post("/api/turn", {knob, steps:2});
   $("vols").append(d); return d.querySelector("i");
 });
 
 function render(s) {
+  bank = s.bank;
+  $("bank").textContent = `Bank ${"AB"[bank]} · switch`;
   s.pads.forEach((p, i) => {
     const b = pads[i], cls = "pad " + STATES[p.state];
     if (b.className !== cls) b.className = cls;   // unchanged, so blinking isn't restarted
     b.style.setProperty("--c", COLOURS[p.colour]);
-    const html = `${p.name}<small>${i} · ${KEYS[i]}</small>`;
+    const html = `${p.name}<small>${"AB"[s.bank]}${i} · ${KEYS[i]}</small>`;
     if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }
   });
   $("title").textContent = `looper · ${s.bpm} bpm · bar ${s.bar + 1}`;

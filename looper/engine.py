@@ -73,7 +73,8 @@ class Engine:
         self.on = set()         # pads playing now
         self.pending = set()    # pads that flip at the next bar line
         self.voices = []
-        self.row_volume = [1.0] * 4
+        self.bank = 0           # which 16 the pad and page show; both banks keep playing
+        self.row_volume = [1.0] * (4 * protocol.BANKS)
         self.master = 1.0
         self._next_set = None
         self.take = None
@@ -81,6 +82,13 @@ class Engine:
         self._gains = self._row_gains()
 
     # ---- what the player does ----
+    def tap(self, index):
+        """A press on the hardware, which only knows its own 16 pads."""
+        self.press(self.bank * protocol.PADS + index)
+
+    def next_bank(self):
+        self.bank = (self.bank + 1) % protocol.BANKS
+
     def press(self, pad):
         if pad not in self.set.loops:
             return
@@ -109,13 +117,14 @@ class Engine:
             self._flip(pad)
 
     def turn(self, knob, steps):
-        """Knobs 0-3 are row volumes, knob 7 the master (all 0..1)."""
+        """Row volumes (of the bank shown) and the master, all 0..1. See protocol."""
         def moved(v):
             return min(1.0, max(0.0, v + steps * 0.05))
 
-        if 0 <= knob < 4:
-            self.row_volume[knob] = moved(self.row_volume[knob])
-        elif knob == 7:
+        if knob in protocol.ROW_KNOBS:
+            row = self.bank * 4 + protocol.ROW_KNOBS.index(knob)
+            self.row_volume[row] = moved(self.row_volume[row])
+        elif knob == protocol.MASTER_KNOB:
             self.master = moved(self.master)
 
     def arm(self, take_id, pad, bars, click=False):
@@ -166,9 +175,10 @@ class Engine:
         return protocol.QUEUED_ON if pad in self.pending else protocol.OFF
 
     def snapshot(self):
+        first = self.bank * protocol.PADS
         return protocol.encode_state(self.beat(), [
             (self.set.row_colours[p // 4] if p in self.set.loops else 0, self.state(p))
-            for p in range(protocol.PADS)])
+            for p in range(first, first + protocol.PADS)])
 
     # ---- audio ----
     def render(self, frames):

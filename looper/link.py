@@ -16,7 +16,9 @@ def command(data):
     if event is None:
         return None
     if event.type == protocol.PRESS:
-        return "press", event.index
+        return "tap", event.index
+    if event.type == protocol.BUTTON and event.index == protocol.PAD_BANK_BUTTON and event.value:
+        return ("next_bank",)
     if event.type == protocol.BUTTON and event.index == protocol.STOP_BUTTON and event.value:
         return ("stop",)
     if event.type == protocol.KNOB:
@@ -42,6 +44,24 @@ async def session(client, player):
         await asyncio.sleep(POLL)
 
 
+async def bluetoothctl(*args):
+    process = await asyncio.create_subprocess_exec("bluetoothctl", *args, stdout=asyncio.subprocess.PIPE)
+    out, _ = await asyncio.wait_for(process.communicate(), 10)
+    return out.decode(errors="replace")
+
+
+async def release_stale(run_command=bluetoothctl):
+    """Disconnects a pad the system still holds, say from before a restart.
+
+    A connected pad stops advertising, so scanning would never find it again.
+    """
+    for line in (await run_command("devices", "Connected")).splitlines():
+        words = line.split()
+        if len(words) > 1 and words[0] == "Device":
+            if protocol.SERVICE_UUID in await run_command("info", words[1]):
+                await run_command("disconnect", words[1])
+
+
 async def run(player):
     from bleak import BleakClient, BleakScanner
 
@@ -56,6 +76,8 @@ async def run(player):
             if device:
                 async with BleakClient(device) as client:
                     await session(client, player)
+            else:
+                await release_stale()
         except Exception as e:  # BlueZ raises many kinds; the looper must keep playing
             player.pad = f"error: {e}"
         await asyncio.sleep(2)

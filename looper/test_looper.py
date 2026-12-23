@@ -28,7 +28,7 @@ BAR = 48000  # a round number for tests
 def make(pads=(0, 1, 4), bars=None, one_per_row=False, bar=BAR, level=8000):
     """Loops whose samples are constant, so the output shows exactly what is sounding."""
     loops = {p: loopset.Loop(np.full(((bars or {}).get(p, 1) * bar, 2), level, dtype=np.int16), 1.0) for p in pads}
-    return loopset.LoopSet(120, 4, bar, [1, 2, 3, 4], one_per_row, loops, [])
+    return loopset.LoopSet(120, 4, bar, [1, 2, 3, 4] * 2, one_per_row, loops, [])
 
 
 class Timing(unittest.TestCase):
@@ -124,11 +124,11 @@ class Behaviour(unittest.TestCase):
         e = Engine(make())
         e.press(0)
         e.render(1000)
-        e.turn(0, -100)
+        e.turn(1, -100)
         e.render(512)
         self.assertEqual(int(np.abs(e.render(512)).max()), 0)
-        e.turn(0, 100)
-        e.turn(7, -100)
+        e.turn(1, 100)
+        e.turn(6, -100)
         e.render(512)
         self.assertEqual(int(np.abs(e.render(512)).max()), 0)
 
@@ -208,6 +208,32 @@ class Takes(unittest.TestCase):
                 takes.save(d, "abcdef", 3, 1, pcm)
 
 
+class Banks(unittest.TestCase):
+    def test_hardware_presses_and_lights_follow_the_bank_and_both_keep_playing(self):
+        e = Engine(make(pads=(0, 16)))
+        e.tap(0)
+        e.next_bank()
+        self.assertEqual(protocol.decode_state(e.snapshot())[1][0], (1, protocol.OFF))
+        e.tap(0)
+        e.render(2 * BAR)
+        self.assertEqual((e.state(0), e.state(16)), (protocol.PLAYING, protocol.PLAYING))
+        e.next_bank()
+        self.assertEqual(e.bank, 0)
+
+    def test_knobs_2_4_6_8_are_the_rows_of_the_bank_shown_and_7_the_master(self):
+        e = Engine(make())
+        for knob in (1, 3, 5, 7):
+            e.turn(knob, -knob)
+        self.assertEqual([round(v, 2) for v in e.row_volume], [.95, .85, .75, .65, 1, 1, 1, 1])
+        e.next_bank()
+        e.turn(1, -4)
+        e.turn(6, -2)
+        for unused in (0, 2, 4):
+            e.turn(unused, -5)
+        self.assertEqual([round(v, 2) for v in e.row_volume], [.95, .85, .75, .65, .8, 1, 1, 1])
+        self.assertEqual(round(e.master, 2), .9)
+
+
 class Protocol(unittest.TestCase):
     def test_state_round_trip_is_17_bytes(self):
         e = Engine(make())
@@ -266,7 +292,7 @@ class Web(unittest.TestCase):
 
     def test_bad_or_cross_site_requests_are_refused(self):
         self.assertEqual(self.post("/api/press", {"pad": 0}, header=False), 403)
-        self.assertEqual(self.post("/api/press", {"pad": 99}), 400)
+        self.assertEqual(self.post("/api/press", {"pad": 32}), 400)
         self.assertEqual(self.post("/api/press", {}), 400)
         self.assertTrue(self.player.commands.empty())
 
@@ -318,13 +344,26 @@ class Link(unittest.TestCase):
     def test_session_passes_presses_in_and_state_out(self):
         player, pad = looper.Player(make(), {}), FakePad()
         asyncio.run(link.session(pad, player))
-        self.assertEqual(player.commands.get_nowait(), ("press", 0))
+        self.assertEqual(player.commands.get_nowait(), ("tap", 0))
         self.assertEqual(pad.written, [(protocol.STATE_UUID, player.snapshot)])
 
     def test_stop_button_and_knob(self):
         self.assertEqual(link.command(bytes([protocol.BUTTON, 6, 1])), ("stop",))
         self.assertIsNone(link.command(bytes([protocol.BUTTON, 6, 0])))
         self.assertEqual(link.command(bytes([protocol.KNOB, 2, 254])), ("turn", 2, -2))
+        self.assertEqual(link.command(bytes([protocol.BUTTON, 1, 1])), ("next_bank",))
+
+    def test_only_a_pad_the_system_still_holds_is_disconnected(self):
+        calls = []
+
+        async def bluetoothctl(*args):
+            calls.append(args)
+            if args[0] == "devices":
+                return "Device AA:AA speaker\nDevice BB:BB SMC-PAD\n"
+            return f"UUID: Vendor ({protocol.SERVICE_UUID})" if args == ("info", "BB:BB") else ""
+
+        asyncio.run(link.release_stale(bluetoothctl))
+        self.assertEqual([c for c in calls if c[0] == "disconnect"], [("disconnect", "BB:BB")])
 
 
 @unittest.skipUnless(shutil.which("c++"), "no C++ compiler")

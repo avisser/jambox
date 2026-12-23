@@ -11,7 +11,8 @@
   let lag = Number(localStorage.getItem("recLag") ?? 0.05);   // how late the mic hears, seconds
   let take = null, busy = false, cancelled = false;
 
-  for (let i = 0; i < 16; i++) el("recPad").add(new Option(`${i} · ${"zxcvasdfqwer1234"[i]}`, i));
+  const padName = i => "AB"[i >> 4] + (i % 16);
+  for (let i = 0; i < 32; i++) el("recPad").add(new Option(padName(i), i));
 
   if (!isSecureContext) {   // http: no mic here, so point at the https page
     const a = document.createElement("a");
@@ -150,7 +151,7 @@
         take = await record();
         await upload();
         el("recAfter").hidden = false;
-        say(`Saved to pad ${take.pad}. Press it to listen.`);
+        say(`Saved to pad ${padName(take.pad)}. Press it to listen.`);
       } finally {
         el("recGo").textContent = "Record";
         el("recGo").classList.remove("on");

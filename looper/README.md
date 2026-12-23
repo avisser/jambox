@@ -1,7 +1,9 @@
 # looper
 
-16 pads, 16 loops, on an M-Vave SMC-PAD connected over Bluetooth LE. Pads start and stop
-loops on the bar, STOP silences everything, knobs 1-4 set row volume and knob 8 the master.
+16 pads in two banks, 32 loops, on an M-Vave SMC-PAD connected over Bluetooth LE. Pads start
+and stop loops on the bar, PAD BANK switches bank (both keep playing) and STOP silences
+everything. Knobs 2, 4, 6 and 8 set drums, bass, chords and melody (bottom row to top) in
+the bank shown; knob 7 is the master.
 
 Working with a placeholder set. Not yet: real loops, tempo changes, or a place in the
 `jambox` releases (the Pi runs a hand-installed copy).

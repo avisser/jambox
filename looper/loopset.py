@@ -20,7 +20,7 @@ class LoopSet(NamedTuple):
     bpm: float
     beats_per_bar: int
     bar_frames: int
-    row_colours: list  # palette indexes, bottom row first
+    row_colours: list  # palette indexes, bottom row first, bank A then bank B
     one_per_row: bool
     loops: dict        # pad -> Loop
     warnings: list
@@ -56,14 +56,18 @@ def load(folder):
     if not 40 <= bpm <= 240 or not 1 <= beats <= 12:
         raise ValueError("bpm must be 40-240 and beats_per_bar 1-12")
     frames = bar_frames(bpm, beats)
-    colours = [protocol.COLOURS.index(c) for c in cfg.get("row_colours", ["red", "yellow", "green", "blue"])]
-    if len(colours) != 4:
-        raise ValueError("row_colours needs 4 entries")
+    colours = []
+    for key, default in (("row_colours", ["red", "yellow", "green", "blue"]),
+                         ("row_colours_b", ["orange", "pink", "cyan", "purple"])):
+        row = [protocol.COLOURS.index(c) for c in cfg.get(key, default)]
+        if len(row) != 4:
+            raise ValueError(f"{key} needs 4 entries")
+        colours += row
     loops, warnings = {}, []
     for entry in cfg.get("loop", []):
         try:
             pad, bars = entry["pad"], entry["bars"]
-            if not 0 <= pad < protocol.PADS or pad in loops or bars < 1:
+            if not 0 <= pad < protocol.LOOPS or pad in loops or bars < 1:
                 raise ValueError("bad or repeated pad, or bars < 1")
             audio = read_wav(folder / entry["file"])
             want = bars * frames
