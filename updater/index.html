@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111418">
+<title>jambox updates</title>
+<style>
+  :root { --bg:#111418; --card:#1b2027; --line:#2a313b; --fg:#e8ecf1; --dim:#8b95a3; --accent:#ffb347; --bad:#ff6b6b; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:14px; }
+  h1 { font-size:20px; margin:4px 0 12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .muted { color:var(--dim); font-size:14px; }
+  .err { color:var(--bad); }
+  ul { padding-left:18px; margin:8px 0 12px; }
+  button { font:inherit; color:var(--fg); background:#252c35; border:1px solid var(--line); border-radius:12px;
+           padding:14px; min-height:50px; width:100%; margin-top:8px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#1a1205; border-color:var(--accent); font-weight:600; }
+  button:disabled { opacity:.4; }
+  a { color:var(--dim); text-decoration:none; }
+</style>
+</head>
+<body>
+<main>
+  <p><a id="back">‹ recorder</a></p>
+  <h1>Software updates</h1>
+  <div id="msg" class="card" hidden></div>
+  <div id="app" class="muted">connecting…</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+$("back").href = `http://${location.hostname}/`;
+const version = v => v ? `<b>${esc(v.short)}</b> · ${esc(v.date)}<br>${esc(v.subject)}` : "none";
+let state = null, shown = "";
+
+function say(text) { $("msg").hidden = !text; $("msg").textContent = text; }
+
+async function post(path, body) {
+  say("");
+  const r = await fetch(path, {method: "POST", headers: {"X-Jambox": "1"}, body: JSON.stringify(body || {})});
+  if (!r.ok) say((await r.json()).error);
+  poll();
+}
+
+function confirmRestart(what) {
+  const u = state.unsaved;
+  const lost = u ? `${Math.round(u.buffered / 60)} min of buffered audio and ${u.grabs} grab(s)` : "any unsaved audio";
+  return confirm(`${what}\n\nThe recorder restarts and loses ${lost}. Keep or download anything you want first.`);
+}
+
+function render() {
+  const s = state, a = s.available, off = s.busy ? "disabled" : "";
+  let h = "";
+  if (s.busy) h += `<div class="card">${esc(s.busy)}…</div>`;
+  if (s.last) h += `<div class="card ${s.last.ok ? "" : "err"}">${esc(s.last.message)}</div>`;
+  if (a) h += `<div class="card">Update available<br>${version(a)}
+    ${a.rejected ? `<p class="err">This one failed to start, or you went back from it.</p>` : ""}
+    <ul>${a.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>
+    <button class="primary" id="install" ${off}>Install</button></div>`;
+  h += `<div class="card">Running<br>${version(s.current)}
+    ${s.previous ? `<button id="rollback" ${off}>Go back to ${esc(s.previous.short)}</button>` : ""}</div>`;
+  h += `<div class="muted">${s.check_error ? `<span class="err">Couldn't check: ${esc(s.check_error)}</span>`
+        : `${a ? "" : "Up to date. "}Checked ${Math.round((s.now - s.checked_at) / 60)} min ago.`}</div>
+    <button id="check" ${off}>Check now</button>`;
+  if (h === shown) return;
+  shown = h; $("app").className = ""; $("app").innerHTML = h;
+  if ($("install")) $("install").onclick = () => confirmRestart(`Install ${a.short}?`) && post("/api/install", {sha: a.sha});
+  if ($("rollback")) $("rollback").onclick = () => confirmRestart(`Go back to ${s.previous.short}?`) && post("/api/rollback");
+  $("check").onclick = () => post("/api/check");
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state");
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.error);
+    state = body; render();
+  } catch (e) { shown = ""; $("app").textContent = "can't reach the updater"; }
+}
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

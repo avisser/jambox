@@ -1,0 +1,21 @@
+[Unit]
+Description=jamrec rolling recorder
+# Deliberately NOT waiting for the network: start recording as early as possible.
+After=sound.target local-fs.target
+
+[Service]
+User=jamrec
+Group=jamrec
+SupplementaryGroups=audio
+Environment=JAMREC_PORT=80
+Environment=JAMREC_BUFFER_SECONDS=600
+Environment=JAMREC_SAVE_DIR=/mnt/jam
+ExecStart=/usr/bin/python3 /srv/jambox/current/recorder/jamrec.py
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=2
+# Keep the recorder from being OOM-killed before everything else.
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

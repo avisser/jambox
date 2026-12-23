@@ -1,0 +1,18 @@
+[Unit]
+Description=jambox updater (announces releases, installs on request)
+After=local-fs.target sound.target
+
+[Service]
+User=jambox
+Group=jambox
+SupplementaryGroups=audio
+EnvironmentFile=/etc/jambox.env
+# Installed copy, not the release: a bad release must not be able to break this.
+ExecStart=/usr/bin/python3 /opt/jambox-updater/updater.py
+# The recorder reads releases as another user.
+UMask=0022
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
