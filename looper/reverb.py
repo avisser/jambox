@@ -10,7 +10,7 @@ import numpy as np
 
 from loopset import RATE
 
-PART = 512                 # also the pre-delay: 11 ms
+PART = 1024                # also the pre-delay: 21 ms. 512 costs a Pi 3 over twice as much
 SECONDS = 1.8              # length of the tail
 # (from Hz, to Hz, seconds to fall 60 dB). Nothing below 200 Hz, so drums stay tight.
 BANDS = ((200, 800, 2.0), (800, 4000, 1.7), (4000, 10000, 0.8))
@@ -71,6 +71,9 @@ class Reverb:
         self.newest = i = (self.newest - 1) % count
         self.history[i] = np.fft.rfft(self.input, axis=0)
         self.input[:PART] = self.input[PART:]
-        total = (np.einsum("pbc,pbc->bc", self.history[i:], self.ir[:count - i])
-                 + np.einsum("pbc,pbc->bc", self.history[:i], self.ir[count - i:]))
+        # A plain loop: on a Pi 3 it is faster than einsum.
+        total = np.zeros_like(self.history[0])
+        product = np.empty_like(total)
+        for p in range(count):
+            total += np.multiply(self.history[(i + p) % count], self.ir[p], out=product)
         self.output[:] = np.fft.irfft(total, axis=0)[PART:]
