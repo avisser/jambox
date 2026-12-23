@@ -9,28 +9,41 @@ Config (environment):
   LOOPER_PAD     1 to connect to the pad over Bluetooth (needs bleak)
   LOOPER_DEVICE  part of an output device name, default "scarlett", else the system default
   LOOPER_BLOCK   frames per audio block, default 512 (raise it if the output underruns)
+  LOOPER_CERTS   folder with server.crt and server.key, default ./certs (see make_cert.sh);
+                 when they exist the page is also served over https, which phone mics need
+  LOOPER_TLS_PORT default 8443
 """
 import json
 import os
 import queue
+import re
+import ssl
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import loopset
 import protocol
+import takes
 from engine import Engine
 
 BLOCK = int(os.environ.get("LOOPER_BLOCK", 512))
-PAGE = Path(__file__).resolve().parent / "web" / "index.html"
+HERE = Path(__file__).resolve().parent
+WEB = HERE / "web"
+CERTS = Path(os.environ.get("LOOPER_CERTS", HERE / "certs"))
+MAX_UPLOAD = 8 << 20  # bytes; four bars at 40 bpm is under 3 MB
 
 
 class Player:
     """Owns the engine. Only the audio thread touches it; others send commands."""
 
-    def __init__(self, loops, names):
+    def __init__(self, loops, names, folder=None):
+        self.folder = folder
+        self.files = threading.Lock()  # one upload changes the set at a time
+        self.originals = {}            # take id -> (pad, the entry it replaced)
         self.engine = Engine(loops)
         self.names = names
         self.commands = queue.SimpleQueue()
@@ -41,12 +54,16 @@ class Player:
         self.pad = "off"
         self.snapshot = self.engine.snapshot()  # what the pad should show
         self.view = self._view()
+        self.stamp = (time.monotonic(), 0.0, 0, None)
 
-    def block(self, frames):
+    def block(self, frames, latency=0.0):
+        """`latency`: seconds until these frames come out of the speaker."""
         started = time.perf_counter()
         while not self.commands.empty():
             name, *args = self.commands.get()
             getattr(self.engine, name)(*args)
+        e = self.engine
+        self.stamp = (time.monotonic(), e.clock - latency * loopset.RATE, e.epoch, e.take)
         out = self.engine.render(frames)
         self.peak = max(self.peak * 0.9, abs(int(out.max())) / 32767, abs(int(out.min())) / 32767)
         self.load = max(self.load * 0.99, (time.perf_counter() - started) * loopset.RATE / frames)
@@ -62,6 +79,29 @@ class Player:
                 "pads": [{"colour": protocol.COLOURS[c], "state": s, "name": self.names.get(i, "")}
                          for i, (c, s) in enumerate(pads)],
                 "rows": e.row_volume[:], "master": e.master}
+
+    def clock(self):
+        """What is coming out of the speaker now, for the phone to time a take against."""
+        at, heard, epoch, take = self.stamp
+        return {"heard": heard + (time.monotonic() - at) * loopset.RATE, "epoch": epoch,
+                "bar_frames": self.engine.set.bar_frames, "take": take._asdict() if take else None}
+
+    def save_take(self, take_id, pad, bars, pcm):
+        with self.files:
+            if take_id in self.originals and self.originals[take_id][0] != pad:
+                raise ValueError("that take belongs to another pad")
+            loop, name, previous = takes.save(self.folder, take_id, pad, bars, pcm)
+            self.originals.setdefault(take_id, (pad, previous))
+            self.names[pad] = Path(name).stem
+            self.commands.put(("replace", pad, loop))
+
+    def revert_take(self, take_id):
+        with self.files:
+            pad, previous = self.originals[take_id]
+            loop = takes.restore(self.folder, pad, previous)
+            del self.originals[take_id]
+            self.names[pad] = Path(previous["file"]).stem if previous else ""
+            self.commands.put(("replace", pad, loop))
 
     def state(self):
         return {**self.view, "output": self.output, "pad": self.pad, "underruns": self.underruns,
@@ -84,10 +124,13 @@ def play(player):
 
     wanted = os.environ.get("LOOPER_DEVICE", "scarlett").lower()
 
-    def callback(_in, frames, _time, status):
+    def callback(_in, frames, when, status):
         if status & pyaudio.paOutputUnderflow:
             player.underruns += 1
-        return player.block(frames).tobytes(), pyaudio.paContinue
+        latency = when.get("output_buffer_dac_time", 0) - when.get("current_time", 0)
+        if not 0 < latency < 1:      # some drivers report nothing useful
+            latency = fallback
+        return player.block(frames, latency).tobytes(), pyaudio.paContinue
 
     while True:
         audio = pyaudio.PyAudio()  # a fresh one sees newly plugged devices
@@ -97,7 +140,9 @@ def play(player):
             device = device or audio.get_default_output_device_info()
             stream = audio.open(format=pyaudio.paInt16, channels=2, rate=loopset.RATE, output=True,
                                 output_device_index=device["index"], frames_per_buffer=BLOCK,
-                                stream_callback=callback)
+                                stream_callback=callback, start=False)
+            fallback = stream.get_output_latency()
+            stream.start_stream()
             player.output = device["name"]
             while stream.is_active():
                 time.sleep(0.5)
@@ -109,17 +154,39 @@ def play(player):
         time.sleep(2)
 
 
+def check_pad(value):
+    pad = int(value)
+    if not 0 <= pad < protocol.PADS:
+        raise ValueError("no such pad")
+    return pad
+
+
+def check_bars(value):
+    bars = int(value)
+    if bars not in (1, 2, 4):
+        raise ValueError("bars must be 1, 2 or 4")
+    return bars
+
+
+def check_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9]{6,20}", value):
+        raise ValueError("bad take id")
+    return value
+
+
 def parse_command(path, body):
     """(engine method, args...) for a POST, or None. Raises on bad values."""
     if path == "/api/press":
-        pad = int(body["pad"])
-        if not 0 <= pad < protocol.PADS:
-            raise ValueError("no such pad")
-        return "press", pad
+        return "press", check_pad(body["pad"])
     if path == "/api/stop":
         return ("stop",)
     if path == "/api/turn":
         return "turn", int(body["knob"]), int(body["steps"])
+    if path == "/api/arm":
+        pad, bars = check_pad(body["pad"]), check_bars(body["bars"])
+        return "arm", check_id(body["id"]), pad, bars, bool(body.get("click"))
+    if path == "/api/cancel":
+        return ("cancel_take",)
     return None
 
 
@@ -142,17 +209,33 @@ def make_handler(player):
 
         def do_GET(self):
             if self.path == "/":
-                return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                return self.send(200, (WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if self.path == "/record.js":
+                return self.send(200, (WEB / "record.js").read_bytes(), "text/javascript; charset=utf-8")
+            if self.path == "/ca.crt" and (CERTS / "ca.crt").exists():   # public half only
+                return self.send(200, (CERTS / "ca.crt").read_bytes(), "application/x-x509-ca-cert")
+            if self.path == "/api/clock":
+                return self.send(200, player.clock())
             if self.path == "/api/state":
                 return self.send(200, player.state())
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
-            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= MAX_UPLOAD:
+                self.close_connection = True   # the body is left unread
+                return self.send(413, {"error": "too big"})
+            raw = self.rfile.read(length)
             # Other websites can't set this header, so they can't press pads.
             if self.headers.get("X-Jambox") != "1":
                 return self.send(403, {"error": "forbidden"})
+            url = urllib.parse.urlsplit(self.path)
+            if url.path == "/api/take":
+                return self.take(dict(urllib.parse.parse_qsl(url.query)), raw)
             try:
+                if url.path == "/api/revert":
+                    player.revert_take(check_id(json.loads(raw)["id"]))
+                    return self.send(200, {"ok": True})
                 command = parse_command(self.path, json.loads(raw or b"{}"))
             except (KeyError, TypeError, ValueError) as e:
                 return self.send(400, {"error": str(e)})
@@ -161,7 +244,27 @@ def make_handler(player):
             player.commands.put(command)
             self.send(202, {"ok": True})
 
+        def take(self, q, pcm):
+            """The body is the loop itself: 48 kHz mono 16-bit samples."""
+            try:
+                player.save_take(check_id(q["id"]), check_pad(q["pad"]), check_bars(q["bars"]), pcm)
+            except (KeyError, ValueError) as e:
+                return self.send(400, {"error": str(e)})
+            except OSError as e:
+                return self.send(500, {"error": f"could not save: {e}"})
+            self.send(200, {"ok": True})
+
     return Handler
+
+
+def tls_server(address, handler, certs):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certs / "server.crt", certs / "server.key")
+    server = ThreadingHTTPServer(address, handler)
+    # Handshake on first read, in the request's own thread, so a slow phone holds up nobody.
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    server.handle_error = lambda *_: None   # phones that don't trust the certificate yet
+    return server
 
 
 def main():
@@ -173,7 +276,7 @@ def main():
     import tomllib
     names = {l.get("pad"): Path(l.get("file", "")).stem
              for l in tomllib.loads((folder / "set.toml").read_text()).get("loop", [])}
-    player = Player(loops, names)
+    player = Player(loops, names, folder)
     host, port = os.environ.get("LOOPER_HOST", "127.0.0.1"), int(os.environ.get("LOOPER_PORT", 8082))
     server = ThreadingHTTPServer((host, port), make_handler(player))
     silent = "--silent" in sys.argv
@@ -188,6 +291,11 @@ def main():
         import link
         link.start(player)
     print(f"looper: http://{host}:{port}", flush=True)
+    if (CERTS / "server.crt").exists():
+        tls_port = int(os.environ.get("LOOPER_TLS_PORT", 8443))
+        secure = tls_server((host, tls_port), make_handler(player), CERTS)
+        threading.Thread(target=secure.serve_forever, daemon=True).start()
+        print(f"looper: https://{host}:{tls_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

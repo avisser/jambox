@@ -28,6 +28,11 @@
   .vol span { width:64px; color:#8b95a3; } .vol b { flex:1; height:8px; background:#0c0f12; border-radius:4px; overflow:hidden; }
   .vol b i { display:block; height:100%; background:#ffb347; }
   .vol button { width:40px; height:34px; font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; }
+  #rec { margin-top:16px; border-top:1px solid #2a313b; padding-top:6px; }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; font-size:14px; }
+  select, .row button { font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; padding:8px; }
+  #recGo.on { background:#ff5c5c; color:#111418; }
+  #recMsg { margin-top:8px; font-size:14px; color:#8b95a3; min-height:1.4em; }
   pre { color:#8b95a3; font-size:12px; white-space:pre-wrap; }
 </style>
 </head>
@@ -36,6 +41,22 @@
   <h1><span id="title">looper</span><span class="beats" id="beats"></span></h1>
   <div class="grid" id="grid"></div>
   <button class="wide" id="stop">Stop all</button>
+  <section id="rec">
+    <div class="row">
+      <label>Pad <select id="recPad"></select></label>
+      <label>Bars <select id="recBars"><option>1</option><option selected>2</option><option>4</option></select></label>
+      <label><input type="checkbox" id="recClick"> click</label>
+    </div>
+    <button class="wide" id="recGo">Record</button>
+    <div id="recMsg"></div>
+    <div id="recAfter" hidden>
+      <div class="row">
+        <button id="recEarlier">◀ earlier</button>
+        <button id="recLater">later ▶</button>
+        <button id="recUndo">Put the old one back</button>
+      </div>
+    </div>
+  </section>
   <div id="vols"></div>
   <pre id="debug">connecting…</pre>
 </main>
@@ -58,6 +79,7 @@ for (const row of [3, 2, 1, 0]) for (let col = 0; col < 4; col++) {
   $("grid").append(b); pads[i] = b;
 }
 addEventListener("keydown", e => {
+  if (e.target.closest("#rec")) return;   // typing in the record controls
   if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   const i = KEYS.indexOf(e.key.toLowerCase());
   if (i >= 0) press(i);
@@ -97,5 +119,6 @@ async function poll() {
 }
 poll();
 </script>
+<script src="/record.js"></script>
 </body>
 </html>

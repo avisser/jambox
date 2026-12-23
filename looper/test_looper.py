@@ -19,6 +19,7 @@ import looper
 import loopset
 import make_set
 import protocol
+import takes
 from engine import FADE_IN, FADE_OUT, GRACE, Engine
 
 BAR = 48000  # a round number for tests
@@ -152,6 +153,61 @@ class Behaviour(unittest.TestCase):
         self.assertEqual([v.position for v in e.voices], [e.clock % (4 * BAR // 2)])
 
 
+class Takes(unittest.TestCase):
+    def test_count_in_clicks_then_the_take_is_exactly_on_bars(self):
+        e = Engine(make())
+        e.render(12345)
+        e.arm("abcdef", 9, 2)
+        self.assertEqual((e.clock, e.take.start, e.take.end), (0, BAR, 3 * BAR))
+        self.assertGreater(np.abs(e.render(BAR)).max(), 0)   # count-in
+        self.assertEqual(np.abs(e.render(BAR)).max(), 0)     # quiet while recording
+        e.render(BAR + 1)
+        self.assertIsNone(e.take)
+
+    def test_count_in_is_a_whole_bar_while_loops_play(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(10000)
+        e.arm("abcdef", 0, 1)
+        self.assertEqual((e.take.start, e.state(0)), (2 * BAR, protocol.QUEUED_OFF))
+
+    def test_a_clock_jump_cancels_the_take(self):
+        e = Engine(make())
+        e.arm("abcdef", 9, 1)
+        epoch = e.epoch
+        e.press(0)
+        self.assertEqual((e.take, e.epoch), (None, epoch + 1))
+
+    def test_replace_swaps_a_playing_pad_and_can_empty_it(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(1000)
+        e.replace(0, loopset.Loop(np.zeros((BAR, 2), dtype=np.int16), 1.0))
+        e.render(FADE_OUT)
+        self.assertEqual(int(np.abs(e.render(512)).max()), 0)
+        e.replace(0, None)
+        self.assertEqual(e.state(0), protocol.EMPTY)
+
+    def test_save_and_restore_keep_the_set_loadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_set.write_set(d)
+            original = Path(d, "set.toml").read_text()
+            frames = 2 * loopset.load(d).bar_frames
+            pcm = np.full(frames, 1000, dtype="<i2").tobytes()
+            _, name, previous = takes.save(d, "abcdef", 3, 2, pcm)
+            s = loopset.load(d)
+            self.assertEqual((s.warnings, len(s.loops), len(s.loops[3].audio)), ([], 16, frames))
+            self.assertEqual(int(s.loops[3].audio.max()), 8000)      # boost is capped
+            self.assertEqual(Path(d, "set.toml.orig").read_text(), original)
+            takes.restore(d, 3, previous)
+            self.assertEqual(len(loopset.load(d).loops[3].audio), frames // 2)
+            takes.save(d, "ghijkl", 3, 2, pcm)
+            takes.restore(d, 3, None)
+            self.assertNotIn(3, loopset.load(d).loops)
+            with self.assertRaises(ValueError):
+                takes.save(d, "abcdef", 3, 1, pcm)
+
+
 class Protocol(unittest.TestCase):
     def test_state_round_trip_is_17_bytes(self):
         e = Engine(make())
@@ -213,6 +269,36 @@ class Web(unittest.TestCase):
         self.assertEqual(self.post("/api/press", {"pad": 99}), 400)
         self.assertEqual(self.post("/api/press", {}), 400)
         self.assertTrue(self.player.commands.empty())
+
+class Upload(unittest.TestCase):
+    def test_upload_puts_the_loop_on_the_pad_and_revert_removes_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "set.toml").write_text("bpm = 120\n")
+            player = looper.Player(loopset.load(d), {}, Path(d))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), looper.make_handler(player))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_port}/api/"
+
+            def post(path, data):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url + path, data, {"X-Jambox": "1"})) as r:
+                        return r.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+
+            pcm = bytes(2 * player.engine.set.bar_frames)
+            self.assertEqual(post("take?id=../../x&pad=5&bars=1", pcm), 400)
+            self.assertEqual(post("take?id=abcdef&pad=5&bars=1", pcm[:100]), 400)
+            self.assertEqual(post("take?id=abcdef&pad=5&bars=1", pcm), 200)
+            player.block(512)
+            self.assertEqual(player.view["pads"][5]["state"], protocol.OFF)
+            self.assertEqual(post("revert", b'{"id": "abcdef"}'), 200)
+            player.block(512)
+            self.assertEqual(player.view["pads"][5]["state"], protocol.EMPTY)
+            self.assertEqual(post("revert", b'{"id": "abcdef"}'), 400)
+
 
 class FakePad:
     """Stands in for bleak's client: one press, then hangs up after the first light write."""

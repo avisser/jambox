@@ -57,7 +57,7 @@
 </style>
 </head>
 <body>
-<main><div id="update"></div><div id="app"></div></main>
+<main><div id="update"></div><div id="app"></div><div id="looper"></div></main>
 <script>
 "use strict";
 const app = document.getElementById("app");
@@ -361,6 +361,19 @@ async function pollUpdate() {
 }
 document.querySelector("main").insertAdjacentHTML("beforeend", `<div id="foot"></div>`);
 pollUpdate(); setInterval(pollUpdate, 30000);
+
+// ------------------------------------------------------------- looper
+// Another separate service, not on every Pi: link to it only when it answers.
+const looperUrl = `http://${location.hostname}:8082/`;
+async function pollLooper() {
+  let html = "";
+  try {
+    await fetch(looperUrl + "api/state", {mode: "no-cors"});
+    html = `<a class="muted foot" href="${looperUrl}">Looper ›</a>`;
+  } catch (e) {}
+  document.getElementById("looper").innerHTML = html;
+}
+pollLooper(); setInterval(pollLooper, 30000);
 
 addEventListener("hashchange", route);
 route();

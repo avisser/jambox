@@ -4,6 +4,8 @@ Time is counted in rendered frames. Changes asked for by a press happen on the n
 bar line. Not thread safe: call everything from one thread (the audio callback
 drains a queue of presses, then renders).
 """
+from typing import NamedTuple
+
 import numpy as np
 
 import protocol
@@ -14,6 +16,22 @@ FADE_IN = RATE // 1000         # 1 ms, so a downbeat keeps its attack
 FADE_OUT = RATE * 4 // 1000
 MASTER = 0.7                   # headroom before the limiter
 KNEE = 0.8
+CLICK = RATE * 30 // 1000
+CLICK_LEVEL = 9000
+
+
+class Take(NamedTuple):
+    """A recording the phone is making: the engine only keeps the time and clicks."""
+    id: str
+    start: int   # clock frames; the bar before it is the count-in
+    end: int
+    click: bool  # click through the take too, not just the count-in
+
+
+def _click(beat):
+    x = np.arange(CLICK, dtype=np.float32) / RATE
+    tone = np.sin(2 * np.pi * (1760 if beat == 0 else 1175) * x) * np.exp(-x * 150) * CLICK_LEVEL
+    return tone[:, None]
 
 
 class Voice:
@@ -58,6 +76,8 @@ class Engine:
         self.row_volume = [1.0] * 4
         self.master = 1.0
         self._next_set = None
+        self.take = None
+        self.epoch = 0          # goes up whenever the clock jumps
         self._gains = self._row_gains()
 
     # ---- what the player does ----
@@ -70,7 +90,7 @@ class Engine:
                 self.pending -= self._row_mates(pad) & self.on
             return
         if not self.on and not self.pending:     # silence: start now, on a fresh bar 0
-            self.clock = 0
+            self._jump(0)
         turning_on = pad not in self.on
         flips = {pad}
         if turning_on and self.set.one_per_row:
@@ -97,6 +117,34 @@ class Engine:
             self.row_volume[knob] = moved(self.row_volume[knob])
         elif knob == 7:
             self.master = moved(self.master)
+
+    def arm(self, take_id, pad, bars, click=False):
+        """Count in one whole bar, then time a take of `bars` bars meant for `pad`."""
+        if not self.on and not self.pending:     # silence: count in right away
+            self._jump(0)
+        elif pad in self.on:                     # don't record over the old sound
+            self.pending.add(pad)
+        bar = self.set.bar_frames
+        start = (self.clock // bar + (2 if self.clock % bar else 1)) * bar
+        self.take = Take(take_id, start, start + bars * bar, click)
+
+    def cancel_take(self):
+        self.take = None
+
+    def replace(self, pad, loop):
+        """New audio for one pad (None empties it). A playing pad changes at once."""
+        loops = {p: l for p, l in self.set.loops.items() if p != pad}
+        if loop:
+            loops[pad] = loop
+        self.set = self.set._replace(loops=loops)
+        for v in self.voices:
+            if v.pad == pad:
+                v.target = 0.0
+        if not loop:
+            self.on.discard(pad)
+            self.pending.discard(pad)
+        elif pad in self.on:
+            self.voices.append(Voice(pad, loop, self.clock))
 
     def change_set(self, loopset):
         """Swap in new audio (another tempo, say) on the next bar line."""
@@ -132,6 +180,7 @@ class Engine:
             to_line = bar - self.clock % bar
             n = min(frames - done, to_line)
             self._mix(mix[done:done + n])
+            self._metronome(mix[done:done + n])
             self.clock += n
             done += n
             if n == to_line:
@@ -146,6 +195,27 @@ class Engine:
     # ---- internals ----
     def _row_mates(self, pad):
         return {p for p in self.set.loops if p // 4 == pad // 4 and p != pad}
+
+    def _jump(self, clock):
+        self.clock = clock
+        self.epoch += 1
+        self.take = None         # it was timed against the old clock
+
+    def _metronome(self, out):
+        take = self.take
+        if not take:
+            return
+        if self.clock >= take.end:
+            self.take = None
+            return
+        bar, beats = self.set.bar_frames, self.set.beats_per_bar
+        first = take.start - bar
+        last = take.end if take.click else take.start
+        for k in range((last - first) * beats // bar):
+            at = first + k * bar // beats - self.clock      # relative to this chunk
+            lo, hi = max(at, 0), min(at + CLICK, len(out))
+            if lo < hi:
+                out[lo:hi] += _click(k % beats)[lo - at:hi - at] * self.master
 
     def _row_gains(self):
         return [v * self.master for v in self.row_volume]
@@ -182,7 +252,7 @@ class Engine:
     def _apply_set(self, new):
         bars = self.clock // self.set.bar_frames     # keep our place, counted in bars
         self.set, self._next_set = new, None
-        self.clock = bars * new.bar_frames
+        self._jump(bars * new.bar_frames)
         for v in self.voices:
             v.target = 0.0
         self.on &= set(new.loops)
