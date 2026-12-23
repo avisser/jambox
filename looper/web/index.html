@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111418">
+<title>looper</title>
+<style>
+  body { margin:0; background:#111418; color:#e8ecf1; font:16px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:14px; }
+  h1 { font-size:20px; margin:4px 0 12px; display:flex; justify-content:space-between; align-items:center; }
+  .beats { display:flex; gap:6px; } .beats i { width:12px; height:12px; border-radius:50%; background:#2a313b; }
+  .beats i.on { background:#ffb347; }
+  .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .pad { aspect-ratio:1; border:2px solid var(--c); border-radius:12px; background:color-mix(in srgb, var(--c) 14%, #111418);
+         color:#e8ecf1; font:inherit; font-size:12px; padding:4px; cursor:pointer; touch-action:manipulation; }
+  .pad small { display:block; color:#8b95a3; }
+  .pad.empty { --c:#2a313b !important; background:#111418; cursor:default; }
+  .pad.playing { background:var(--c); color:#111418; font-weight:600; }
+  .pad.playing small, .pad.queued-off small { color:#111418; }
+  .pad.queued-on { animation:on .45s infinite alternate; }
+  .pad.queued-off { animation:off .45s infinite alternate; color:#111418; }
+  @keyframes on { to { background:color-mix(in srgb, var(--c) 70%, #111418); } }
+  @keyframes off { from { background:var(--c); } to { background:color-mix(in srgb, var(--c) 30%, #111418); } }
+  button.wide { width:100%; margin-top:12px; padding:14px; font:inherit; color:#e8ecf1; background:#252c35;
+                border:1px solid #2a313b; border-radius:12px; cursor:pointer; }
+  .vol { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:14px; }
+  .vol span { width:64px; color:#8b95a3; } .vol b { flex:1; height:8px; background:#0c0f12; border-radius:4px; overflow:hidden; }
+  .vol b i { display:block; height:100%; background:#ffb347; }
+  .vol button { width:40px; height:34px; font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; }
+  pre { color:#8b95a3; font-size:12px; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span id="title">looper</span><span class="beats" id="beats"></span></h1>
+  <div class="grid" id="grid"></div>
+  <button class="wide" id="stop">Stop all</button>
+  <div id="vols"></div>
+  <pre id="debug">connecting…</pre>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const COLOURS = {none:"#2a313b", red:"#ff5c5c", yellow:"#ffd84a", green:"#4cd07d", blue:"#5aa2ff",
+                 purple:"#b98cff", cyan:"#4ad6d6", orange:"#ff9f43", pink:"#ff86c1", white:"#e8ecf1"};
+const STATES = ["empty", "off", "queued-on", "playing", "queued-off"];
+const KEYS = "zxcvasdfqwer1234";   // pad 0 = bottom left, like the hardware
+const post = (path, body) => fetch(path, {method:"POST", headers:{"X-Jambox":"1"}, body:JSON.stringify(body || {})});
+const press = pad => post("/api/press", {pad});
+
+// Drawn top row first, so pad 0 ends up bottom left.
+const pads = [];
+for (const row of [3, 2, 1, 0]) for (let col = 0; col < 4; col++) {
+  const i = row * 4 + col, b = document.createElement("button");
+  b.onpointerdown = () => press(i);
+  b.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); press(i); } };
+  $("grid").append(b); pads[i] = b;
+}
+addEventListener("keydown", e => {
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const i = KEYS.indexOf(e.key.toLowerCase());
+  if (i >= 0) press(i);
+  if (e.key === "Escape") post("/api/stop");
+});
+$("stop").onclick = () => post("/api/stop");
+
+const vols = ["row 1", "row 2", "row 3", "row 4", "master"].map((label, n) => {
+  const d = document.createElement("div"); d.className = "vol";
+  d.innerHTML = `<span>${label}</span><button>−</button><b><i></i></b><button>+</button>`;
+  const [down, up] = d.querySelectorAll("button"), knob = n === 4 ? 7 : n;
+  down.onclick = () => post("/api/turn", {knob, steps:-2});
+  up.onclick = () => post("/api/turn", {knob, steps:2});
+  $("vols").append(d); return d.querySelector("i");
+});
+
+function render(s) {
+  s.pads.forEach((p, i) => {
+    const b = pads[i], cls = "pad " + STATES[p.state];
+    if (b.className !== cls) b.className = cls;   // unchanged, so blinking isn't restarted
+    b.style.setProperty("--c", COLOURS[p.colour]);
+    const html = `${p.name}<small>${i} · ${KEYS[i]}</small>`;
+    if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }
+  });
+  $("title").textContent = `looper · ${s.bpm} bpm · bar ${s.bar + 1}`;
+  if ($("beats").children.length !== s.beats) $("beats").innerHTML = "<i></i>".repeat(s.beats);
+  [...$("beats").children].forEach((d, i) => d.className = i === s.beat ? "on" : "");
+  [...s.rows, s.master].forEach((v, i) => vols[i].style.width = v * 100 + "%");
+  $("debug").textContent = [`output: ${s.output}`, `pad: ${s.pad}`, `level ${Math.round(s.peak * 100)}% · render load ${Math.round(s.load * 100)}% · underruns ${s.underruns}`,
+    ...s.warnings].join("\n");
+}
+
+async function poll() {
+  try { render(await (await fetch("/api/state")).json()); }
+  catch (e) { $("debug").textContent = "can't reach the looper"; }
+  setTimeout(poll, 100);
+}
+poll();
+</script>
+</body>
+</html>

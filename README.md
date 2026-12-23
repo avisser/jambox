@@ -5,6 +5,7 @@ Software for a Raspberry Pi in the studio.
 | Folder | What | Where |
 |---|---|---|
 | `recorder/` | rolling RAM-buffer recorder with a phone UI | `http://<pi>.local` |
+| `looper/` | 16-pad loop player, see [its README](looper/README.md) (not yet part of releases) | `http://<pi>:8082` |
 | `updater/` | chimes when there is a new release, installs it when you tap | `http://<pi>.local:8081` |
 
 ## Release

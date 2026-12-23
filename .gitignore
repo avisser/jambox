@@ -3,3 +3,7 @@ __pycache__/
 .dev/
 dev-drive/
 .DS_Store
+.venv/
+demo-set/
+*.wav
+looper/sketch/build/

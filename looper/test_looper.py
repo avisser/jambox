@@ -1,0 +1,266 @@
+import tempfile
+import unittest
+
+import numpy as np
+
+import asyncio
+import json
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import engine
+import link
+import looper
+import loopset
+import make_set
+import protocol
+from engine import FADE_IN, FADE_OUT, GRACE, Engine
+
+BAR = 48000  # a round number for tests
+
+
+def make(pads=(0, 1, 4), bars=None, one_per_row=False, bar=BAR, level=8000):
+    """Loops whose samples are constant, so the output shows exactly what is sounding."""
+    loops = {p: loopset.Loop(np.full(((bars or {}).get(p, 1) * bar, 2), level, dtype=np.int16), 1.0) for p in pads}
+    return loopset.LoopSet(120, 4, bar, [1, 2, 3, 4], one_per_row, loops, [])
+
+
+class Timing(unittest.TestCase):
+    def test_first_press_from_silence_starts_at_once(self):
+        e = Engine(make())
+        e.render(12345)
+        e.press(0)
+        self.assertEqual((e.state(0), e.clock), (protocol.PLAYING, 0))
+        self.assertTrue(e.render(FADE_IN)[-1, 0] > 0)
+
+    def test_start_lands_on_the_exact_bar_frame(self):
+        e = Engine(make(level=1000))
+        e.press(0)
+        e.render(10000)
+        e.press(1)
+        self.assertEqual(e.state(1), protocol.QUEUED_ON)
+        out = e.render(BAR)[:, 0].astype(int)
+        line = BAR - 10000
+        self.assertTrue(np.all(out[:line] == out[0]))
+        self.assertGreater(out[line], out[0])
+        self.assertEqual(e.state(1), protocol.PLAYING)
+
+    def test_press_just_after_the_line_counts(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(BAR + GRACE - 1)
+        e.press(1)
+        self.assertEqual(e.state(1), protocol.PLAYING)
+        e.press(4)
+        e.render(1)
+        e.press(1)
+        self.assertEqual(e.state(1), protocol.QUEUED_OFF)
+
+    def test_second_press_cancels(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(10000)
+        for _ in range(2):
+            e.press(1)
+            e.press(0)
+        self.assertEqual((e.state(0), e.state(1)), (protocol.PLAYING, protocol.OFF))
+
+    def test_off_fades_out_on_the_line(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(10000)
+        e.press(0)
+        out = e.render(BAR)[:, 0]
+        line = BAR - 10000
+        self.assertTrue(out[line - 1] > 0)
+        self.assertEqual(out[line + FADE_OUT], 0)
+        self.assertEqual(e.voices, [])
+
+    def test_loops_of_different_lengths_stay_in_step(self):
+        e = Engine(make(pads=(0, 1), bars={1: 4}, bar=1000))
+        e.press(0)
+        e.render(2500)
+        e.press(1)
+        for _ in range(1000):
+            e.render(997)
+        for v in e.voices:
+            self.assertEqual(v.position, e.clock % len(v.loop.audio))
+
+    def test_silence_resets_the_bar(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(30000)
+        e.stop()
+        e.render(5000)
+        e.press(1)
+        self.assertEqual((e.clock, e.state(1)), (0, protocol.PLAYING))
+
+
+class Behaviour(unittest.TestCase):
+    def test_empty_pad_does_nothing(self):
+        e = Engine(make())
+        e.press(9)
+        self.assertEqual((e.state(9), e.voices), (protocol.EMPTY, []))
+
+    def test_one_per_row_swaps_on_the_line_and_cancel_undoes_it(self):
+        e = Engine(make(one_per_row=True))
+        e.press(0)
+        e.render(10000)
+        e.press(1)
+        self.assertEqual((e.state(0), e.state(1)), (protocol.QUEUED_OFF, protocol.QUEUED_ON))
+        e.press(1)
+        self.assertEqual((e.state(0), e.state(1)), (protocol.PLAYING, protocol.OFF))
+        e.press(1)
+        e.render(BAR)
+        self.assertEqual((e.state(0), e.state(1)), (protocol.OFF, protocol.PLAYING))
+
+    def test_row_and_master_volume(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(1000)
+        e.turn(0, -100)
+        e.render(512)
+        self.assertEqual(int(np.abs(e.render(512)).max()), 0)
+        e.turn(0, 100)
+        e.turn(7, -100)
+        e.render(512)
+        self.assertEqual(int(np.abs(e.render(512)).max()), 0)
+
+    def test_everything_at_once_never_clips(self):
+        e = Engine(make(pads=range(16), level=32767))
+        for p in range(16):
+            e.press(p)
+        out = e.render(4800)
+        self.assertGreater(out.min(), 0)
+        self.assertLessEqual(out.max(), 32767)
+
+    def test_new_set_takes_over_on_the_line_keeping_the_bar_count(self):
+        e = Engine(make(bars={0: 4}))
+        e.press(0)
+        e.render(2 * BAR + 100)
+        e.change_set(make(bars={0: 4}, bar=BAR // 2))
+        e.render(BAR - 200)
+        self.assertEqual(e.set.bar_frames, BAR)
+        e.render(100)
+        self.assertEqual((e.set.bar_frames, e.clock, e.state(0)), (BAR // 2, 3 * BAR // 2, protocol.PLAYING))
+        e.render(FADE_OUT)
+        self.assertEqual([v.position for v in e.voices], [e.clock % (4 * BAR // 2)])
+
+
+class Protocol(unittest.TestCase):
+    def test_state_round_trip_is_17_bytes(self):
+        e = Engine(make())
+        e.press(0)
+        e.render(BAR // 2)
+        data = e.snapshot()
+        self.assertEqual(len(data), 17)
+        beat, pads = protocol.decode_state(data)
+        self.assertEqual((beat, pads[0], pads[1], pads[9]),
+                         (2, (1, protocol.PLAYING), (1, protocol.OFF), (0, protocol.EMPTY)))
+
+    def test_events(self):
+        self.assertEqual(protocol.decode_event(bytes([1, 3, 99])), (protocol.PRESS, 3, 99))
+        self.assertEqual(protocol.decode_event(bytes([3, 7, 255])).value, -1)
+        for bad in (b"", bytes([9, 0, 0]), bytes([1, 16, 1])):
+            self.assertIsNone(protocol.decode_event(bad))
+
+
+class Sets(unittest.TestCase):
+    def test_placeholder_set_loads_clean_and_bad_files_leave_a_pad_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_set.write_set(d)
+            s = loopset.load(d)
+            self.assertEqual((len(s.loops), s.warnings), (16, []))
+            for pad, loop in s.loops.items():
+                self.assertEqual(len(loop.audio), (1 if pad < 4 else 4) * s.bar_frames)
+                self.assertGreater(np.abs(loop.audio).max(), 1000)
+            with open(f"{d}/drums-1.wav", "wb") as f:
+                f.write(b"junk")
+            s = loopset.load(d)
+            self.assertEqual((0 in s.loops, len(s.loops), len(s.warnings)), (False, 15, 1))
+
+class Web(unittest.TestCase):
+    def setUp(self):
+        self.player = looper.Player(make(), {0: "drums"})
+        server = ThreadingHTTPServer(("127.0.0.1", 0), looper.make_handler(self.player))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def post(self, path, body, header=True):
+        req = urllib.request.Request(self.url + path, json.dumps(body).encode(), {"X-Jambox": "1"} if header else {})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_press_reaches_the_engine_on_the_next_block(self):
+        self.assertEqual(self.post("/api/press", {"pad": 0}), 202)
+        self.player.block(512)
+        with urllib.request.urlopen(self.url + "/api/state") as r:
+            pad = json.load(r)["pads"][0]
+        self.assertEqual(pad, {"colour": "red", "state": protocol.PLAYING, "name": "drums"})
+
+    def test_bad_or_cross_site_requests_are_refused(self):
+        self.assertEqual(self.post("/api/press", {"pad": 0}, header=False), 403)
+        self.assertEqual(self.post("/api/press", {"pad": 99}), 400)
+        self.assertEqual(self.post("/api/press", {}), 400)
+        self.assertTrue(self.player.commands.empty())
+
+class FakePad:
+    """Stands in for bleak's client: one press, then hangs up after the first light write."""
+
+    def __init__(self):
+        self.is_connected, self.written = True, []
+
+    async def start_notify(self, uuid, callback):
+        callback(None, bytearray([protocol.PRESS, 0, 100]))
+
+    async def write_gatt_char(self, uuid, data, response):
+        self.written.append((uuid, bytes(data)))
+        self.is_connected = False
+
+
+class Link(unittest.TestCase):
+    def test_session_passes_presses_in_and_state_out(self):
+        player, pad = looper.Player(make(), {}), FakePad()
+        asyncio.run(link.session(pad, player))
+        self.assertEqual(player.commands.get_nowait(), ("press", 0))
+        self.assertEqual(pad.written, [(protocol.STATE_UUID, player.snapshot)])
+
+    def test_stop_button_and_knob(self):
+        self.assertEqual(link.command(bytes([protocol.BUTTON, 6, 1])), ("stop",))
+        self.assertIsNone(link.command(bytes([protocol.BUTTON, 6, 0])))
+        self.assertEqual(link.command(bytes([protocol.KNOB, 2, 254])), ("turn", 2, -2))
+
+
+@unittest.skipUnless(shutil.which("c++"), "no C++ compiler")
+class PadSketch(unittest.TestCase):
+    def test_sketch_decodes_what_the_pi_encodes(self):
+        here = Path(__file__).resolve().parent / "sketch" / "PadLooper"
+        pads = [(i % 10, i % 5) for i in range(16)]
+        data = ",".join(map(str, protocol.encode_state(3, pads)))
+        code = """#include <cstdio>
+#include "pad_state.h"
+int main() {
+  uint8_t d[] = {%s}; padlooper::View v;
+  if (!padlooper::decode(d, 17, v) || padlooper::decode(d, 16, v)) return 1;
+  printf("%%d", v.beat);
+  for (int i = 0; i < 16; i++) printf(" %%d %%d", v.colour[i], v.state[i]);
+}""" % data
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "t.cpp").write_text(code)
+            subprocess.run(["c++", "-std=c++11", "-I", str(here), f"{d}/t.cpp", "-o", f"{d}/t"], check=True)
+            out = subprocess.run([f"{d}/t"], check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(list(map(int, out)), [3] + [x for pair in pads for x in pair])
+
+
+if __name__ == "__main__":
+    unittest.main()
