@@ -31,15 +31,18 @@ the result goes on the pad. If it sounds late or early, **earlier** / **later** 
 undoes the last take. Old WAVs are never deleted, and `set.toml.orig` is the set as it was.
 The mic hears the room, so headphones on the looper's output give the cleanest take.
 
-Phones only allow the mic over https, so once, on the machine running the looper:
+Phones only allow the mic over https. Once, make a subdomain at [duckdns.org](https://www.duckdns.org),
+then on the Pi:
 
-    ./make_cert.sh                  # or ./make_cert.sh studio.local 192.168.1.20
+    sudo ./setup_https.sh <name>    # asks for your DuckDNS token
     LOOPER_HOST=0.0.0.0 python3 looper.py <set>
 
-Then on the phone open `http://<pi>.local:8082/ca.crt` and install it. On an iPhone: use
-Safari, then Settings > General > VPN & Device Management > install the profile, then
-Settings > General > About > Certificate Trust Settings > turn it on. After that, use
-`https://<pi>.local:8443`. On the machine itself, `http://127.0.0.1:8082` records without any of this.
+On the phone open `https://<name>.duckdns.org:8443`. Nothing to install there. The script points
+the name at the Pi's LAN address, so give the Pi a DHCP reservation on the router (or run the
+script again when the address changes). certbot renews the certificate and the looper picks it up
+while running; this needs the Pi to be online some time in the month before it expires. If the
+name does not resolve in the studio, allow it in the router's DNS rebinding protection. On the
+machine itself, `http://127.0.0.1:8082` records without any of this.
 
 ## Run it on a Mac
 

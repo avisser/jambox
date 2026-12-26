@@ -13,12 +13,14 @@ Facts as of 2026-12-23, from the session that installed it. Check before relying
 ### What is there
 
 - Raspberry Pi 3B, reached over SSH.
-- Code in `/opt/looper-test`: a flat copy of `looper/*.py`, `web/` and `make_cert.sh`. Not a git checkout.
+- Code in `/opt/looper-test`: a flat copy of `looper/*.py`, `web/` and `setup_https.sh`. Not a git checkout.
 - `looper-test.service` (`/etc/systemd/system/`): enabled, `Restart=always`, user `looper`
   in groups `audio` and `bluetooth`, runs `/usr/bin/python3 -u /opt/looper-test/looper.py`.
 - Environment: `LOOPER_HOST=0.0.0.0`, `LOOPER_DEVICE=headphones`, `LOOPER_BLOCK=1024`, `LOOPER_PAD=1`.
   Ports and `LOOPER_CERTS` are the code defaults.
 - apt: `python3-bleak`, `python3-pyaudio`, `python3-numpy`, `openssl`.
+- HTTPS: `setup_https.sh` was run on 2026-12-26. certbot's timer renews the certificate and
+  its deploy hook fills `certs/`; the looper reloads it without a restart.
 - Bluetooth: `rfkill unblock bluetooth`, `bluetoothctl power on`. The pad needs no pairing.
 
 ### Do not overwrite or delete
@@ -32,7 +34,7 @@ Facts as of 2026-12-23, from the session that installed it. Check before relying
 Copy the code only, then restart. This stops whatever is playing. Then check `underruns`
 and `render load` at the bottom of the web page.
 
-    cd looper && COPYFILE_DISABLE=1 tar --no-xattrs -cf - *.py web make_cert.sh \
+    cd looper && COPYFILE_DISABLE=1 tar --no-xattrs -cf - *.py web setup_https.sh \
       | ssh <pi> 'tar -C /opt/looper-test --no-same-owner -xf - && systemctl restart looper-test'
 
 The reverb was installed this way on 2026-12-23.

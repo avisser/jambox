@@ -9,7 +9,7 @@ Config (environment):
   LOOPER_PAD     1 to connect to the pad over Bluetooth (needs bleak)
   LOOPER_DEVICE  part of an output device name, default "scarlett", else the system default
   LOOPER_BLOCK   frames per audio block, default 512 (raise it if the output underruns)
-  LOOPER_CERTS   folder with server.crt and server.key, default ./certs (see make_cert.sh);
+  LOOPER_CERTS   folder with server.crt and server.key, default ./certs (see setup_https.sh);
                  when they exist the page is also served over https, which phone mics need
   LOOPER_TLS_PORT default 8443
 """
@@ -202,13 +202,15 @@ def make_handler(player):
         def log_message(self, fmt, *args):
             pass
 
-        def send(self, code, body, ctype="application/json"):
+        def send(self, code, body, ctype="application/json", headers=()):
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for header in headers:
+                self.send_header(*header)
             self.end_headers()
             self.wfile.write(body)
 
@@ -217,8 +219,11 @@ def make_handler(player):
                 return self.send(200, (WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
             if self.path == "/record.js":
                 return self.send(200, (WEB / "record.js").read_bytes(), "text/javascript; charset=utf-8")
-            if self.path == "/ca.crt" and (CERTS / "ca.crt").exists():   # public half only
-                return self.send(200, (CERTS / "ca.crt").read_bytes(), "application/x-x509-ca-cert")
+            if self.path == "/api/https":   # the name the certificate is for, if known
+                name = CERTS / "name"
+                host = name.read_text().strip() if name.exists() else None
+                # The recorder's page, on another port, reads this to link here.
+                return self.send(200, {"host": host}, headers=[("Access-Control-Allow-Origin", "*")])
             if self.path == "/api/clock":
                 return self.send(200, player.clock())
             if self.path == "/api/state":
@@ -262,13 +267,38 @@ def make_handler(player):
     return Handler
 
 
+def cert_stamp(certs):
+    return tuple((certs / f).stat().st_mtime_ns for f in ("server.crt", "server.key"))
+
+
+def reload_certs(context, certs, loaded):
+    """Load a renewed certificate. Returns the stamp of the one now in use."""
+    try:
+        stamp = cert_stamp(certs)
+        if stamp != loaded:
+            # Try it aside first: a half-copied pair must not spoil the live context.
+            for c in (ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), context):
+                c.load_cert_chain(certs / "server.crt", certs / "server.key")
+        return stamp
+    except OSError:   # ssl.SSLError is one too; try again next time
+        return loaded
+
+
+def watch_certs(context, certs, loaded):
+    while True:
+        time.sleep(60)
+        loaded = reload_certs(context, certs, loaded)
+
+
 def tls_server(address, handler, certs):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    loaded = cert_stamp(certs)
     context.load_cert_chain(certs / "server.crt", certs / "server.key")
+    threading.Thread(target=watch_certs, args=(context, certs, loaded), daemon=True).start()
     server = ThreadingHTTPServer(address, handler)
     # Handshake on first read, in the request's own thread, so a slow phone holds up nobody.
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-    server.handle_error = lambda *_: None   # phones that don't trust the certificate yet
+    server.handle_error = lambda *_: None   # phones that give up during the handshake
     return server
 
 

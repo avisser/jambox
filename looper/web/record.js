@@ -20,6 +20,10 @@
     a.textContent = "To record, open the https page";
     a.style.color = "#ffb347";
     el("recMsg").append(a);
+    // The certificate only covers its own name, which may not be the one in use here.
+    fetch("/api/https").then(r => r.json()).then(({host}) => {
+      if (host) a.href = `https://${host}:8443/`;
+    });
   }
 
   const postJson = async (path, body) => {

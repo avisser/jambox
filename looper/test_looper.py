@@ -1,17 +1,17 @@
-import tempfile
-import unittest
-
-import numpy as np
-
 import asyncio
 import json
 import shutil
+import ssl
 import subprocess
+import tempfile
 import threading
+import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import numpy as np
 
 import engine
 import link
@@ -320,6 +320,43 @@ class Sets(unittest.TestCase):
                 f.write(b"junk")
             s = loopset.load(d)
             self.assertEqual((0 in s.loops, len(s.loops), len(s.warnings)), (False, 15, 1))
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+class Certificates(unittest.TestCase):
+    def make_pair(self, folder, cn):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", f"/CN={cn}", "-keyout", folder / "server.key",
+                        "-out", folder / "server.crt"], check=True, capture_output=True)
+
+    def served(self, port):
+        return ssl.get_server_certificate(("127.0.0.1", port))
+
+    def test_a_renewed_certificate_is_served_without_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            certs = Path(d)
+            self.make_pair(certs, "old")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certs / "server.crt", certs / "server.key")
+            server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.handle_error = lambda *_: None
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            port, old = server.server_address[1], self.served(server.server_address[1])
+            stamp = looper.cert_stamp(certs)
+
+            key = (certs / "server.key").read_bytes()
+            self.make_pair(certs, "new")
+            new_key = (certs / "server.key").read_bytes()
+            (certs / "server.key").write_bytes(key)    # half copied: the old one stays
+            self.assertEqual(looper.reload_certs(context, certs, stamp), stamp)
+            self.assertEqual(self.served(port), old)
+
+            (certs / "server.key").write_bytes(new_key)
+            self.assertNotEqual(looper.reload_certs(context, certs, stamp), stamp)
+            self.assertNotEqual(self.served(port), old)
+
 
 class Web(unittest.TestCase):
     def setUp(self):

@@ -369,7 +369,12 @@ async function pollLooper() {
   let html = "";
   try {
     await fetch(looperUrl + "api/state", {mode: "no-cors"});
-    html = `<a class="muted foot" href="${looperUrl}">Looper ›</a>`;
+    let url = looperUrl;
+    try {   // with a certificate, link to the name it is for: phone mics need https
+      const {host} = await (await fetch(looperUrl + "api/https")).json();
+      if (host) url = `https://${host}:8443/`;
+    } catch (e) {}
+    html = `<a class="muted foot" href="${url}">Looper ›</a>`;
   } catch (e) {}
   document.getElementById("looper").innerHTML = html;
 }
