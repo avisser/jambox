@@ -7,3 +7,4 @@ demo-set/
 *.wav
 looper/sketch/build/
 looper/certs/
+.env

@@ -1,0 +1,21 @@
+# `task update` puts what is on GitHub's main on the Pi (push first). It stops the music.
+# The Pi's login is in .env, which is not committed:  PI=<user>@<pi>
+version: '3'
+
+dotenv: ['.env']
+
+tasks:
+  update:
+    desc: Update the Pi to the newest main (task update -- HEAD~1 steps back)
+    preconditions:
+      - sh: test -n "$PI"
+        msg: "put PI=<user>@<pi> in .env"
+    cmds:
+      - ssh -t "$PI" sudo /opt/jambox/update.sh {{.CLI_ARGS}}
+    interactive: true
+
+  dev:
+    desc: Run recorder and looper on this Mac
+    cmds:
+      - ./dev.sh {{.CLI_ARGS}}
+    interactive: true

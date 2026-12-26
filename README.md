@@ -13,6 +13,8 @@ The Pi runs a git clone of `main`. Push to `main`, then:
 
     ssh -t <pi> sudo /opt/jambox/update.sh
 
+Or `task update` ([Task](https://taskfile.dev)), with `PI=<user>@<pi>` in an uncommitted `.env`.
+
 That pulls, restarts both halves and checks that they answer. Nothing updates by itself.
 An update stops whatever is playing and empties the recorder's memory (the last ten minutes);
 it refuses to start while there are grabs on the recorder's page.
