@@ -33,6 +33,11 @@
   #rec { margin-top:16px; border-top:1px solid #2a313b; padding-top:6px; }
   .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; font-size:14px; }
   select, .row button { font:inherit; color:#e8ecf1; background:#252c35; border:1px solid #2a313b; border-radius:8px; padding:8px; }
+  .pad.target { outline:3px dashed #ff5c5c; outline-offset:2px; }
+  .pad.empty.target, main.picking .pad.empty { cursor:pointer; }
+  #recGo { touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+  #recGo.ready { animation:ready .5s infinite alternate; border-color:#ff5c5c; }
+  @keyframes ready { from { background:#ff5c5c; color:#111418; } to { background:#3a1d20; } }
   #recGo.on { background:#ff5c5c; color:#111418; }
   #recMsg { margin-top:8px; font-size:14px; color:#8b95a3; min-height:1.4em; }
   pre { color:#8b95a3; font-size:12px; white-space:pre-wrap; }
@@ -46,11 +51,11 @@
   <button class="wide" id="stop">Stop all</button>
   <section id="rec">
     <div class="row">
-      <label>Pad <select id="recPad"></select></label>
       <label>Bars <select id="recBars"><option>1</option><option selected>2</option><option>4</option></select></label>
       <label><input type="checkbox" id="recClick"> click</label>
     </div>
     <button class="wide" id="recGo">Record</button>
+    <button class="wide" id="recCancel" hidden>Cancel</button>
     <div id="recMsg"></div>
     <div id="recAfter" hidden>
       <div class="row">
@@ -72,13 +77,16 @@ const STATES = ["empty", "off", "queued-on", "playing", "queued-off"];
 const KEYS = "zxcvasdfqwer1234";   // pad 0 = bottom left, like the hardware
 const post = (path, body) => fetch(path, {method:"POST", headers:{"X-Jambox":"1"}, body:JSON.stringify(body || {})});
 let bank = 0;                      // the looper's, shared with the hardware
-const press = pad => post("/api/press", {pad: bank * 16 + pad});
+let picker = null, target = null;  // while choosing where to record, pads pick instead of play
+const press = i => picker ? picker(bank * 16 + i) : post("/api/press", {pad: bank * 16 + i});
 
 // Drawn top row first, so pad 0 ends up bottom left.
 const pads = [];
 for (const row of [3, 2, 1, 0]) for (let col = 0; col < 4; col++) {
   const i = row * 4 + col, b = document.createElement("button");
-  b.onpointerdown = () => press(i);
+  b.onpointerdown = () => { if (!picker) press(i); };
+  // Picking waits for the click: opening the mic there counts as a tap on iOS.
+  b.onclick = () => { if (picker) press(i); };
   b.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); press(i); } };
   $("grid").append(b); pads[i] = b;
 }
@@ -112,7 +120,7 @@ function render(s) {
   bank = s.bank;
   $("bank").textContent = `Bank ${"AB"[bank]} · switch`;
   s.pads.forEach((p, i) => {
-    const b = pads[i], cls = "pad " + STATES[p.state];
+    const b = pads[i], cls = "pad " + STATES[p.state] + (target === bank * 16 + i ? " target" : "");
     if (b.className !== cls) b.className = cls;   // unchanged, so blinking isn't restarted
     b.style.setProperty("--c", COLOURS[p.colour]);
     const html = `${p.name}<small>${"AB"[s.bank]}${i} · ${KEYS[i]}</small>`;

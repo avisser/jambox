@@ -155,22 +155,43 @@ class Behaviour(unittest.TestCase):
 
 
 class Takes(unittest.TestCase):
-    def test_count_in_clicks_then_the_take_is_exactly_on_bars(self):
+    def test_from_silence_a_take_starts_on_a_new_bar_0_and_ends_after_one_loop(self):
         e = Engine(make())
         e.render(12345)
         e.arm("abcdef", 9, 2)
-        self.assertEqual((e.clock, e.take.start, e.take.end), (0, BAR, 3 * BAR))
-        self.assertGreater(np.abs(e.render(BAR)).max(), 0)   # count-in
-        self.assertEqual(np.abs(e.render(BAR)).max(), 0)     # quiet while recording
-        e.render(BAR + 1)
+        self.assertEqual(e.take[1:], (0, 2 * BAR, False, True))
+        self.assertEqual(np.abs(e.render(2 * BAR)).max(), 0)   # no count-in, no click
+        e.render(1)
         self.assertIsNone(e.take)
 
-    def test_count_in_is_a_whole_bar_while_loops_play(self):
+    def test_over_loops_a_take_starts_at_once_and_drops_the_target_pad(self):
         e = Engine(make())
         e.press(0)
+        e.press(1)
         e.render(10000)
         e.arm("abcdef", 0, 1)
-        self.assertEqual((e.take.start, e.state(0)), (2 * BAR, protocol.QUEUED_OFF))
+        self.assertEqual(e.take[1:], (10000, 10000 + BAR, False, False))
+        self.assertEqual((e.state(0), e.state(1)), (protocol.OFF, protocol.PLAYING))
+
+    def test_click_is_on_the_beats_after_the_start(self):
+        e = Engine(make())
+        e.render(100)
+        e.arm("abcdef", 9, 1, click=True)
+        self.assertGreater(np.abs(e.render(100)).max(), 0)     # on the one, from silence
+        e.press(9)
+        out = e.render(BAR // 4)
+        self.assertEqual(np.abs(out[2000:BAR // 4 - 100]).max(), 0)
+        self.assertGreater(np.abs(out[-100:]).max(), 0)        # beat two
+
+    def test_the_master_is_20_percent_down_while_recording(self):
+        e = Engine(make(level=1000))
+        e.press(0)
+        full = int(e.render(1000)[-1, 0])
+        e.arm("abcdef", 9, 1)
+        self.assertAlmostEqual(int(e.render(1000)[-1, 0]), full * 0.8, delta=2)
+        e.cancel_take()
+        self.assertEqual(int(e.render(1000)[-1, 0]), full)
+        self.assertEqual(e.master, 1.0)
 
     def test_a_clock_jump_cancels_the_take(self):
         e = Engine(make())

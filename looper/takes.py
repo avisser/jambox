@@ -16,7 +16,6 @@ import loopset
 
 TARGET = 0.5 * 32767                 # peak level a take is brought to
 MAX_BOOST = 8.0                      # so an empty room is not turned up into hiss
-EDGE = loopset.RATE * 3 // 1000      # fade at each end, so the seam does not click
 
 
 def prepare(pcm, frames):
@@ -28,9 +27,7 @@ def prepare(pcm, frames):
     peak = np.abs(x).max()
     if peak:
         x = x * min(TARGET / peak, MAX_BOOST)
-    ramp = np.linspace(0, 1, EDGE, dtype=np.float32)[:, None]
-    x[:EDGE] *= ramp
-    x[-EDGE:] *= ramp[::-1]
+    # No fades here: a take can run across the loop's seam. The phone fades its two ends.
     return x.astype(np.int16)
 
 

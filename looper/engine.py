@@ -17,6 +17,7 @@ FADE_IN = RATE // 1000         # 1 ms, so a downbeat keeps its attack
 FADE_OUT = RATE * 4 // 1000
 MASTER = 0.7                   # headroom before the limiter
 KNEE = 0.8
+DUCK = 0.8                     # the master, while a take is being recorded
 CLICK = RATE * 30 // 1000
 CLICK_LEVEL = 9000
 
@@ -24,9 +25,10 @@ CLICK_LEVEL = 9000
 class Take(NamedTuple):
     """A recording the phone is making: the engine only keeps the time and clicks."""
     id: str
-    start: int   # clock frames; the bar before it is the count-in
-    end: int
-    click: bool  # click through the take too, not just the count-in
+    start: int   # clock frames
+    end: int     # one loop later: the take ends here even if nobody says stop
+    click: bool  # click on the beats while it records
+    fresh: bool  # it started from silence, on a new bar 0
 
 
 def _click(beat):
@@ -139,14 +141,17 @@ class Engine:
             self.master = moved(self.master)
 
     def arm(self, take_id, pad, bars, click=False):
-        """Count in one whole bar, then time a take of `bars` bars meant for `pad`."""
-        if not self.on and not self.pending:     # silence: count in right away
+        """Start a take meant for `pad` right now, wherever the loop is. It may run
+        for up to `bars` bars, wrapping round to the front of the loop."""
+        fresh = not self.on and not self.pending
+        if fresh:
             self._jump(0)
-        elif pad in self.on:                     # don't record over the old sound
-            self.pending.add(pad)
-        bar = self.set.bar_frames
-        start = (self.clock // bar + (2 if self.clock % bar else 1)) * bar
-        self.take = Take(take_id, start, start + bars * bar, click)
+        else:
+            self.pending.discard(pad)
+            if pad in self.on:                   # don't record over the old sound
+                self._flip(pad)
+        end = self.clock + bars * self.set.bar_frames
+        self.take = Take(take_id, self.clock, end, click, fresh)
 
     def cancel_take(self):
         self.take = None
@@ -200,6 +205,8 @@ class Engine:
         while done < frames:
             bar = self.set.bar_frames
             to_line = bar - self.clock % bar
+            if self.take and self.clock >= self.take.end:
+                self.take = None
             n = min(frames - done, to_line)
             self._mix(mix[done:done + n], send[done:done + n])
             self._metronome(mix[done:done + n])
@@ -208,8 +215,9 @@ class Engine:
             if n == to_line:
                 self._bar_line()
         # The master comes after the reverb, so it turns the tail down too.
-        mix += self.reverb.process(send) * self._ramp(self._wet_gain, self.master, frames)
-        self._wet_gain = self.master
+        level = self._level()
+        mix += self.reverb.process(send) * self._ramp(self._wet_gain, level, frames)
+        self._wet_gain = level
         mix *= MASTER / 32768
         over = np.abs(mix) > KNEE                # soft limit instead of clipping
         if over.any():
@@ -226,24 +234,27 @@ class Engine:
         self.epoch += 1
         self.take = None         # it was timed against the old clock
 
+    def _level(self):
+        """The master as heard: turned down while a take records."""
+        return self.master * (DUCK if self.take else 1.0)
+
     def _metronome(self, out):
         take = self.take
-        if not take:
-            return
-        if self.clock >= take.end:
-            self.take = None
+        if not take or not take.click:
             return
         bar, beats = self.set.bar_frames, self.set.beats_per_bar
-        first = take.start - bar
-        last = take.end if take.click else take.start
-        for k in range((last - first) * beats // bar):
-            at = first + k * bar // beats - self.clock      # relative to this chunk
+        first = take.start // bar * bar
+        for k in range((take.end - first) * beats // bar + 1):
+            when = first + k * bar // beats
+            if not take.start <= when < take.end:
+                continue
+            at = when - self.clock                  # relative to this chunk
             lo, hi = max(at, 0), min(at + CLICK, len(out))
             if lo < hi:
-                out[lo:hi] += _click(k % beats)[lo - at:hi - at] * self.master
+                out[lo:hi] += _click(k % beats)[lo - at:hi - at] * self._level()
 
     def _row_gains(self):
-        return [v * self.master for v in self.row_volume]
+        return [v * self._level() for v in self.row_volume]
 
     def _send_gains(self):
         return [v * s for v, s in zip(self.row_volume, self.row_send)]

@@ -24,9 +24,11 @@ python3-pyaudio python3-numpy`, and run with `LOOPER_PAD=1` as a user in the `au
 
 ## Record a sample from your phone
 
-Under the pads, choose a pad and 1, 2 or 4 bars, then tap **Record**. After a one-bar
-count-in (clicks from the looper's output) the phone's mic records exactly those bars and
-the result goes on the pad. If it sounds late or early, **earlier** / **later** moves it
+Under the pads, choose 1, 2 or 4 bars, tap **Record**, then tap the pad to record onto. The
+button flashes red: hold it and sing. There is no count-in. Recording starts at once, wherever
+the loop is, wraps round to the front, and stops when you let go or after one whole loop. The
+looper turns its volume down 20% meanwhile; tick **click** to hear the beat too. From silence
+the loop starts when you press. If it sounds late or early, **earlier** / **later** moves it
 10 ms at a time while it plays; the phone remembers the correction. **Put the old one back**
 undoes the last take. Old WAVs are never deleted, and `set.toml.orig` is the set as it was.
 The mic hears the room, so headphones on the looper's output give the cleanest take.

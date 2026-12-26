@@ -1,18 +1,22 @@
 "use strict";
 // Record a loop with the phone's mic, in time with the looper.
 //
-// The looper counts in and keeps the time; the phone records around the take and cuts
-// out the exact bars. "earlier/later" moves the cut, and the phone remembers it.
+// Record, tap a pad, then hold the button: the take starts at once, wherever the loop
+// is, and wraps round to the front. The phone cuts out what was held and places it in
+// the loop by the looper's clock. "earlier/later" moves the cut, and is remembered.
 (() => {
   const RATE = 48000, MARGIN = 0.4;   // seconds kept either side, for moving the cut
+  const EDGE = RATE * 3 / 1000;       // fade at each end of a take, so it does not click
+  const SHORTEST = 0.25;              // seconds; a shorter hold is taken for a slip
   const el = id => document.getElementById(id);
   const say = text => el("recMsg").textContent = text;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let lag = Number(localStorage.getItem("recLag") ?? 0.05);   // how late the mic hears, seconds
   let take = null, busy = false, cancelled = false;
+  // idle -> picking -> opening -> ready -> holding -> saving -> idle
+  let phase = "idle", mic = null, lock = null, session = 0, released = null, pressedIn = "idle";
 
   const padName = i => "AB"[i >> 4] + (i % 16);
-  for (let i = 0; i < 32; i++) el("recPad").add(new Option(padName(i), i));
 
   if (!isSecureContext) {   // http: no mic here, so point at the https page
     const a = document.createElement("a");
@@ -57,10 +61,16 @@
       const url = URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
       await ctx.audioWorklet.addModule(url);
       const node = new AudioWorkletNode(ctx, "tap"), chunks = [];
-      node.port.onmessage = e => chunks.push(e.data);
+      const mic = {ctx, chunks, holding: false};
+      node.port.onmessage = e => {
+        chunks.push(e.data);
+        // Waiting for the hold, only the last second or so is worth keeping.
+        if (!mic.holding && chunks.length > 1000) chunks.splice(0, chunks.length - 400);
+      };
       ctx.createMediaStreamSource(stream).connect(node);
       node.connect(ctx.destination);   // it outputs silence; unconnected nodes may not run
-      return {ctx, chunks, close: () => { stream.getTracks().forEach(t => t.stop()); ctx.close(); }};
+      mic.close = () => { stream.getTracks().forEach(t => t.stop()); ctx.close(); };
+      return mic;
     } catch (e) {
       stream?.getTracks().forEach(t => t.stop());
       ctx.close();
@@ -68,49 +78,58 @@
     }
   }
 
+  // From the press of the button to its release, or one whole loop.
   async function record() {
-    const pad = Number(el("recPad").value), bars = Number(el("recBars").value);
+    const down = performance.now(), pad = target, bars = Number(el("recBars").value);
     const id = Math.random().toString(36).slice(2, 12).padEnd(10, "0");
-    el("recAfter").hidden = true;
-    const mic = await openMic();
-    let lock;
+    const click = el("recClick").checked;
+    let best, c, fresh, up, seconds;
+    const skews = [];                 // ctx.currentTime + skew = performance.now() in seconds
+    const skew = () => skews.push(performance.now() / 1000 - mic.ctx.currentTime);
     try {
-      lock = await navigator.wakeLock?.request("screen").catch(() => null);
-      await postJson("/api/arm", {id, pad, bars, click: el("recClick").checked});
-      let {best, c} = await sync();
+      await postJson("/api/arm", {id, pad, bars, click});
+      ({best, c} = await sync());
       for (let n = 0; c.take?.id !== id; n++) {
-        if (n > 20) throw new Error("The looper didn't start the take.");
+        if (n > 50) throw new Error("The looper didn't start the take.");
+        await sleep(20);
+        ({best, c} = await sync(best));
+      }
+      fresh = c.take.fresh;
+      const epoch = c.epoch;
+      seconds = bars * c.bar_frames / RATE;
+      skew();
+      while (released === null && performance.now() < down + seconds * 1000) {
+        ({best, c} = await sync(best));
+        if (cancelled || c.epoch !== epoch || (c.take && c.take.id !== id)) throw new Error("Take cancelled.");
+        skew();
+        say("Recording… release to stop");
         await sleep(50);
-        ({best, c} = await sync(best));
       }
-      const {start, end} = c.take, epoch = c.epoch;
-      const at = frame => (frame - best.offset) / RATE;           // seconds on performance.now()
-      // ctx.currentTime + skew = performance.now() in seconds
-      const skews = [];
-      while (performance.now() / 1000 < at(end) + lag + MARGIN) {
-        ({best, c} = await sync(best));
-        if (cancelled || c.epoch !== epoch || (c.take && c.take.id !== id) || (!c.take && c.heard < end - RATE))
-          throw new Error("Take cancelled.");
-        skews.push(performance.now() / 1000 - mic.ctx.currentTime);
-        const left = at(start) - performance.now() / 1000;
-        say(left > 0 ? `Count-in… ${left.toFixed(1)} s` : "Recording");
-        await sleep(100);
-      }
-      skews.sort((a, b) => a - b);
-      const rate = mic.ctx.sampleRate;
-      const from = at(start) - skews[skews.length >> 1] - MARGIN;  // on the mic's clock
-      const seconds = bars * c.bar_frames / RATE;
-      const raw = new Float32Array(Math.ceil((seconds + 2 * MARGIN + 0.5) * rate));
-      for (const {frame, data} of mic.chunks) {
-        const i = frame - Math.round(from * rate);
-        if (i >= 0 && i + data.length <= raw.length) raw.set(data, i);
-      }
-      if (!raw.some(v => Math.abs(v) > 0.001)) throw new Error("The mic heard nothing.");
-      return {id, pad, bars, seconds, audio: await resample(raw, rate)};
+      up = Math.min(released ?? performance.now(), down + seconds * 1000);
     } finally {
-      mic.close();
-      lock?.release();
+      await post("/api/cancel");      // the looper turns the volume back up
     }
+    if (cancelled) throw new Error("Take cancelled.");
+    const held = (up - down) / 1000;
+    if (held < SHORTEST) throw Object.assign(new Error("Hold the button while you sing."), {slip: true});
+    phase = "saving";
+    show();
+    await sleep(up + (MARGIN + 0.1) * 1000 - performance.now());   // the mic runs behind
+    skews.sort((a, b) => a - b);
+    const rate = mic.ctx.sampleRate;
+    const from = down / 1000 - skews[skews.length >> 1] - MARGIN;  // on the mic's clock
+    const raw = new Float32Array(Math.ceil((held + 2 * MARGIN) * rate));
+    for (const {frame, data} of mic.chunks) {
+      const i = frame - Math.round(from * rate);
+      if (i >= 0 && i + data.length <= raw.length) raw.set(data, i);
+    }
+    if (!raw.some(v => Math.abs(v) > 0.001)) throw new Error("The mic heard nothing.");
+    const frames = Math.round(seconds * RATE);
+    // Where in the loop the press landed. From silence with no click there is no beat
+    // to have sung to, so the press itself is the front of the loop.
+    const landed = fresh && !click ? 0 : Math.round(best.offset + down * RATE / 1000);
+    return {id, pad, bars, frames, at: (landed % frames + frames) % frames,
+            length: Math.min(frames, Math.round(held * RATE)), audio: await resample(raw, rate)};
   }
 
   async function resample(samples, rate) {
@@ -125,11 +144,14 @@
     return (await off.startRendering()).getChannelData(0);
   }
 
+  // The loop is silent except for the take, which wraps past the end to the front.
   async function upload() {
-    const frames = Math.round(take.seconds * RATE), first = Math.round((MARGIN + lag) * RATE);
-    const pcm = new Int16Array(frames);
-    for (let i = 0; i < frames; i++)
-      pcm[i] = Math.max(-1, Math.min(1, take.audio[first + i] || 0)) * 32767;
+    const first = Math.round((MARGIN + lag) * RATE);
+    const pcm = new Int16Array(take.frames);
+    for (let i = 0; i < take.length; i++) {
+      const fade = Math.min(1, i / EDGE, (take.length - 1 - i) / EDGE);
+      pcm[(take.at + i) % take.frames] = Math.max(-1, Math.min(1, take.audio[first + i] || 0)) * fade * 32767;
+    }
     const r = await fetch(`/api/take?id=${take.id}&pad=${take.pad}&bars=${take.bars}`,
                           {method: "POST", headers: {"X-Jambox": "1"}, body: pcm});
     if (!r.ok) throw new Error((await r.json()).error);
@@ -144,24 +166,118 @@
     busy = false;
   }
 
-  el("recGo").onclick = () => {
-    if (busy) { cancelled = true; post("/api/cancel"); return; }
+  const button = el("recGo");
+
+  function show() {
+    button.textContent = {idle: "Record", picking: "Tap a pad…", opening: "Opening the mic…",
+                          ready: `Hold to record on ${padName(target)}`, holding: "Recording",
+                          saving: "Saving…"}[phase];
+    button.classList.toggle("ready", phase === "ready");
+    button.classList.toggle("on", phase === "holding");
+    el("recCancel").hidden = phase === "idle" || phase === "saving";
+    document.querySelector("main").classList.toggle("picking", phase !== "idle");
+  }
+
+  // Back to playing: the pads play again and the mic is let go.
+  function leave() {
+    session++;
+    mic?.close();
+    lock?.release();
+    mic = lock = picker = target = null;
+    phase = "idle";
+    show();
+  }
+
+  // The mic is opened now, so that holding the button records at once.
+  async function pick(pad) {
+    if (phase === "holding" || phase === "saving") return;
+    target = pad;
+    if (phase !== "picking") return show();
+    phase = "opening";
+    show();
+    const mine = session;
+    try {
+      const opened = await openMic();
+      if (mine !== session) return opened.close();
+      mic = opened;
+      phase = "ready";
+      show();
+      say("Hold the button and sing. Tap another pad to change the target.");
+      const held = await navigator.wakeLock?.request("screen").catch(() => null);
+      if (mine === session) lock = held;
+      else held?.release();
+    } catch (e) {
+      if (mine !== session) return;
+      leave();
+      say(e.message);
+    }
+  }
+
+  function hold() {
+    if (phase !== "ready" || busy) return;
+    phase = "holding";
+    released = null;
+    cancelled = false;
+    mic.holding = true;
+    el("recAfter").hidden = true;
+    show();
     run(async () => {
-      cancelled = false;
-      el("recGo").textContent = "Cancel";
-      el("recGo").classList.add("on");
       try {
-        take = null;
-        take = await record();
+        const next = await record();
+        take = next;
         await upload();
+        leave();
         el("recAfter").hidden = false;
         say(`Saved to pad ${padName(take.pad)}. Press it to listen.`);
-      } finally {
-        el("recGo").textContent = "Record";
-        el("recGo").classList.remove("on");
+      } catch (e) {
+        if (e.slip && mic) {          // still aimed at the same pad
+          mic.holding = false;
+          phase = "ready";
+          show();
+        } else leave();
+        throw e;
       }
     });
+  }
+
+  const release = () => { if (phase === "holding") released ??= performance.now(); };
+
+  button.onpointerdown = e => {
+    pressedIn = phase;
+    if (e.button !== 0 || phase !== "ready") return;
+    button.setPointerCapture(e.pointerId);
+    hold();
   };
+  button.onpointerup = button.onpointercancel = button.onlostpointercapture = release;
+  button.oncontextmenu = e => e.preventDefault();   // a long press is a hold, not a menu
+  button.onkeydown = e => {
+    if ((e.key !== " " && e.key !== "Enter") || phase === "idle") return;
+    e.preventDefault();
+    if (!e.repeat) hold();
+  };
+  button.onkeyup = e => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    if (phase !== "idle") e.preventDefault();
+    release();
+  };
+  button.onclick = e => {
+    // The click that ends a hold must not start choosing again.
+    if (phase !== "idle" || (e.detail && pressedIn !== "idle")) return;
+    phase = "picking";
+    picker = pick;
+    show();
+    say("Tap the pad to record onto.");
+  };
+  el("recCancel").onclick = () => {
+    if (phase === "holding") { cancelled = true; released ??= performance.now(); return; }
+    leave();
+    say("");
+  };
+  addEventListener("keydown", e => {
+    if (e.key === "Escape" && phase !== "idle" && phase !== "saving") el("recCancel").click();
+  });
+  addEventListener("blur", release);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
 
   const nudge = by => run(async () => {
     const next = Math.max(-MARGIN, Math.min(MARGIN, lag + by));
