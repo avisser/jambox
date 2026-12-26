@@ -51,13 +51,12 @@
          border-radius:10px; padding: 11px 12px; min-height: 46px; width:100%; }
   .toast { margin-top:12px; font-size:14px; }
   .ok { color: var(--ok); }
-  .banner { display:block; margin-bottom:12px; color: var(--accent); text-decoration:none; }
   .foot { display:block; margin-top:22px; }
   label { display:block; font-size:13px; color:var(--dim); margin: 12px 0 4px; }
 </style>
 </head>
 <body>
-<main><div id="update"></div><div id="app"></div><div id="looper"></div></main>
+<main><div id="app"></div><div id="looper"></div></main>
 <script>
 "use strict";
 const app = document.getElementById("app");
@@ -345,25 +344,8 @@ function route() {
   const m = location.hash.match(/^#\/s\/([a-f0-9]+)(?:\?(.*))?$/);
   if (m) editor(m[1], new URLSearchParams(m[2] || "")); else home();
 }
-// ------------------------------------------------------------- updates
-// The updater is a separate service on port 8081, so it survives a broken recorder.
-const updaterUrl = `http://${location.hostname}:8081/`;
-async function pollUpdate() {
-  let html = `<a class="muted foot" href="${updaterUrl}">Software updates</a>`;
-  try {
-    const u = await (await fetch(updaterUrl + "api/state")).json();
-    if (u.available && !u.available.rejected)
-      html = `<a class="card banner" href="${updaterUrl}">Update available ›</a>`;
-  } catch (e) {}
-  const top = html.includes("banner");
-  document.getElementById("update").innerHTML = top ? html : "";
-  document.getElementById("foot").innerHTML = top ? "" : html;
-}
-document.querySelector("main").insertAdjacentHTML("beforeend", `<div id="foot"></div>`);
-pollUpdate(); setInterval(pollUpdate, 30000);
-
 // ------------------------------------------------------------- looper
-// Another separate service, not on every Pi: link to it only when it answers.
+// The other half of jambox, on its own port: link to it only when it answers.
 const looperUrl = `http://${location.hostname}:8082/`;
 async function pollLooper() {
   let html = "";

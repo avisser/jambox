@@ -1,15 +1,14 @@
 #!/bin/sh
-# Run ON THE PI:  sudo ./setup_https.sh <name>        for <name>.duckdns.org
+# Run ON THE PI:  sudo /opt/jambox/looper/setup_https.sh <name>   for <name>.duckdns.org
 # Points the name at this Pi's LAN address, gets a Let's Encrypt certificate (proved
-# over DNS, so no open ports) and leaves it where looper.py reads it. certbot's timer
+# over DNS, so no open ports) and leaves it where the looper reads it. certbot's timer
 # renews it. Safe to run again, e.g. after the Pi's address changes.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 name=${1:-}
 name=${name%.duckdns.org}
-case $name in ""|*[!a-z0-9-]*) echo "usage: sudo ./setup_https.sh <name>"; exit 1 ;; esac
-here=$(cd "$(dirname "$0")" && pwd)
-dest=${LOOPER_CERTS:-$here/certs}
+case $name in ""|*[!a-z0-9-]*) echo "usage: sudo /opt/jambox/looper/setup_https.sh <name>"; exit 1 ;; esac
+dest=/var/lib/jambox/certs
 env=/etc/letsencrypt/duckdns.env
 
 apt-get update
@@ -40,8 +39,7 @@ cat > /etc/letsencrypt/duckdns-deploy.sh <<'HOOK'
 #!/bin/sh
 set -e
 . /etc/letsencrypt/duckdns.env
-# The key is readable by whoever owns the looper's folder, and by the group of an
-# existing certs folder (a service user such as "looper").
+# The key is readable by whoever owns the data folder (the service's user).
 owner=$(stat -c %U "$DEST/..")
 [ -d "$DEST" ] || install -d -g "$(stat -c %G "$DEST/..")" "$DEST"
 install -m 640 -o "$owner" -g "$(stat -c %G "$DEST")" "$RENEWED_LINEAGE/privkey.pem" "$DEST/server.key"
@@ -62,6 +60,7 @@ certbot certonly --manual --preferred-challenges dns --non-interactive \
   --agree-tos --register-unsafely-without-email --keep-until-expiring -d "$domain"
 # Also when the certificate was already there, so dest is always filled in.
 RENEWED_LINEAGE=/etc/letsencrypt/live/$domain /etc/letsencrypt/duckdns-deploy.sh
+systemctl restart jambox-looper   # it only looks for a first certificate when it starts
 
 echo
 echo "Done: https://$domain:8443  ($ip)"

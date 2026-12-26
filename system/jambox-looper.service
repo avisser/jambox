@@ -1,0 +1,19 @@
+[Unit]
+Description=jambox looper
+After=sound.target local-fs.target
+
+[Service]
+User=jambox
+SupplementaryGroups=audio bluetooth
+Environment=LOOPER_HOST=0.0.0.0
+Environment=LOOPER_DEVICE=headphones
+# 512 underruns on the headphone jack.
+Environment=LOOPER_BLOCK=1024
+Environment=LOOPER_PAD=1
+Environment=LOOPER_CERTS=/var/lib/jambox/certs
+ExecStart=/usr/bin/python3 -u /opt/jambox/looper/looper.py /var/lib/jambox/set
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

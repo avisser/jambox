@@ -3,56 +3,35 @@
 This repo is **public**. Keep addresses, host names, logins, key paths and Bluetooth
 addresses out of committed files.
 
-## The looper on the Pi
+## How code reaches the Pi
 
-A release does **not** update it. `git push origin main:release` covers only what
-runs from the release (see README.md). The looper is a hand-installed test copy.
+One way only: push to `main`, then `sudo /opt/jambox/update.sh` on the Pi (see README.md).
+There is no release branch. Never copy files to the Pi, and run the update only when the
+user asks: it stops the music and empties the recorder's memory.
 
-Facts as of 2026-12-23, from the session that installed it. Check before relying on them.
+On the Pi (Raspberry Pi 3B, Debian 13):
 
-### What is there
+- `/opt/jambox`: root-owned clone of `main`. Code only; the services cannot write to it.
+- `/var/lib/jambox`: the user's data, owned by `jambox`. `set/` holds the loops, phone takes
+  (`take-*.wav`), `set.toml` and `set.toml.orig`; `certs/` holds the certificate. Never
+  overwrite it, and never run `make_set.py` on `set/`.
+- `jambox-recorder.service` and `jambox-looper.service`, user `jambox`, from `system/`.
+  Settings are the `Environment=` lines there. apt packages are listed in `update.sh`.
+- HTTPS: `looper/setup_https.sh` was run once. certbot's timer renews the certificate and its
+  deploy hook fills `certs/`; the looper reloads it without a restart.
 
-- Raspberry Pi 3B, reached over SSH.
-- Code in `/opt/looper-test`: a flat copy of `looper/*.py`, `web/` and `setup_https.sh`. Not a git checkout.
-- `looper-test.service` (`/etc/systemd/system/`): enabled, `Restart=always`, user `looper`
-  in groups `audio` and `bluetooth`, runs `/usr/bin/python3 -u /opt/looper-test/looper.py`.
-- Environment: `LOOPER_HOST=0.0.0.0`, `LOOPER_DEVICE=headphones`, `LOOPER_BLOCK=1024`, `LOOPER_PAD=1`.
-  Ports and `LOOPER_CERTS` are the code defaults.
-- apt: `python3-bleak`, `python3-pyaudio`, `python3-numpy`, `openssl`.
-- HTTPS: `setup_https.sh` was run on 2026-12-26. certbot's timer renews the certificate and
-  its deploy hook fills `certs/`; the looper reloads it without a restart.
-- Bluetooth: `rfkill unblock bluetooth`, `bluetoothctl power on`. The pad needs no pairing.
+`update.sh` has a marked one-time block that moves the Pi from the layout before 2026-12-26.
+Delete it, and its part of `system/test_update.sh`, once `/opt/looper-test` is gone from the Pi.
 
-### Do not overwrite or delete
+## Pad sketch
 
-- `/opt/looper-test/demo-set/` (owned by `looper`): the set in use. Phone takes
-  (`take-*.wav`), `set.toml` and `set.toml.orig` are written here. Do not copy a local
-  `demo-set` over it or run `make_set.py` on it.
+Not covered by an update. Only needed when `looper/sketch/` changes; see looper/README.md.
+The bootloader is already installed: never rerun `install_from_stock.py`.
 
-### Updating
+## Gotchas
 
-Copy the code only, then restart. This stops whatever is playing. Then check `underruns`
-and `render load` at the bottom of the web page.
-
-    cd looper && COPYFILE_DISABLE=1 tar --no-xattrs -cf - *.py web setup_https.sh \
-      | ssh <pi> 'tar -C /opt/looper-test --no-same-owner -xf - && systemctl restart looper-test'
-
-The reverb was installed this way on 2026-12-23.
-
-### Pad sketch
-
-Only needed when `looper/sketch/` changes. On the Mac, with the pad on USB and
-`arduino-cli` package `smcpad:br25` 0.1.1:
-
-    arduino-cli compile --fqbn smcpad:br25:smcpad looper/sketch/PadLooper
-    arduino-cli upload --fqbn smcpad:br25:smcpad -p <port> looper/sketch/PadLooper
-
-SHIFT + PLAY at power-on is upload mode. The bootloader is already installed: never
-rerun `install_from_stock.py`.
-
-### Gotchas
-
-- 512-frame blocks underrun on the headphone jack, hence 1024.
+- 512-frame blocks underrun on the headphone jack, hence 1024. After an audio change, check
+  `underruns` and `render load` at the bottom of the looper's page.
 - The Pi 3 is slow at numpy: time audio changes there, not only on the Mac.
 - ALSA and JACK noise in the journal is harmless.
 - The pad's Bluetooth address changes if the sketch's service list changes, so `link.py`

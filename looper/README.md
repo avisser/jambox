@@ -6,8 +6,8 @@ everything. Knobs 2, 4, 6 and 8 set drums, bass, chords and melody (bottom row t
 the bank shown; knob 7 is the master. Hold SHIFT while turning a row's knob to set how much
 of that row goes to the reverb (all off at start). The tail rings on after a loop stops.
 
-Working with a placeholder set. Not yet: real loops, tempo changes, or a place in the
-`jambox` releases (the Pi runs a hand-installed copy).
+Installing and updating it on the Pi is covered in the [main README](../README.md).
+Not yet: tempo changes.
 
 ## The pad
 
@@ -18,9 +18,7 @@ Then, with its `smcpad:br25` Arduino package (release 0.1.1):
     arduino-cli compile --fqbn smcpad:br25:smcpad sketch/PadLooper
     arduino-cli upload --fqbn smcpad:br25:smcpad -p <port> sketch/PadLooper
 
-SHIFT + PLAY at power-on returns to upload mode. On the Pi: `apt install python3-bleak
-python3-pyaudio python3-numpy`, and run with `LOOPER_PAD=1` as a user in the `audio` and
-`bluetooth` groups. On the headphone jack also set `LOOPER_BLOCK=1024`.
+SHIFT + PLAY at power-on returns to upload mode. The looper finds the pad by itself.
 
 ## Record a sample from your phone
 
@@ -36,8 +34,7 @@ The mic hears the room, so headphones on the looper's output give the cleanest t
 Phones only allow the mic over https. Once, make a subdomain at [duckdns.org](https://www.duckdns.org),
 then on the Pi:
 
-    sudo ./setup_https.sh <name>    # asks for your DuckDNS token
-    LOOPER_HOST=0.0.0.0 python3 looper.py <set>
+    sudo /opt/jambox/looper/setup_https.sh <name>    # asks for your DuckDNS token
 
 On the phone open `https://<name>.duckdns.org:8443`. Nothing to install there. The script points
 the name at the Pi's LAN address, so give the Pi a DHCP reservation on the router (or run the
@@ -48,13 +45,11 @@ machine itself, `http://127.0.0.1:8082` records without any of this.
 
 ## Run it on a Mac
 
-    python3 -m venv ../.venv && ../.venv/bin/pip install numpy pyaudio   # Mac: brew install portaudio first
-    ../.venv/bin/python make_set.py demo-set
-    ../.venv/bin/python looper.py                 # http://127.0.0.1:8082
-    ../.venv/bin/python -m unittest test_looper
+`../dev.sh` runs it next to the recorder, with a starter set in `demo-set/` (setup and tests
+are in the main README).
 
 On the page, click the pads or use `zxcv` / `asdf` / `qwer` / `1234` (bottom row first),
-Esc to stop. `--silent` runs without a sound card. `render.py demo-set demo.wav` writes a
+Esc to stop. `../dev.sh --silent` runs without a sound card. `render.py demo-set demo.wav` writes a
 scripted performance to a file.
 
 `set.toml`, the pad messages and the behaviour are in `loopset.py`, `protocol.py` and `engine.py`;
